@@ -95,6 +95,23 @@ SUBPROCESS_FUNCS: frozenset[str] = frozenset(
     {"run", "Popen", "call", "check_call", "check_output", "getoutput", "getstatusoutput"}
 )
 
+#: Web-framework sinks reached by a bare name (usually a from-import).
+#: `mark_safe(user_input)` turns attacker text into trusted HTML: XSS.
+#: `render_template_string(user_input)` is Jinja SSTI, which is RCE.
+FRAMEWORK_SINKS: dict[str, str] = {
+    "mark_safe": "django.mark_safe (XSS)",
+    "format_html": "django.format_html (XSS)",
+    "render_template_string": "flask.render_template_string (SSTI)",
+    "Template": "jinja2.Template (SSTI)",
+    "from_string": "jinja2.from_string (SSTI)",
+    "send_file": "flask.send_file (path traversal)",
+    "send_from_directory": "flask.send_from_directory (path traversal)",
+}
+
+#: Cursor methods that execute SQL. A tainted *query string* is injection;
+#: a tainted parameter passed separately is the safe, parameterised form.
+SQL_METHODS: frozenset[str] = frozenset({"execute", "executemany", "executescript", "raw"})
+
 
 class TaintAnalyzer(ast.NodeVisitor):
     """Track tainted names within a function scope and report sinks they reach."""
@@ -246,10 +263,21 @@ class TaintAnalyzer(ast.NodeVisitor):
             if name in SINK_BUILTINS:
                 if source := self.taint_of(node.args[0] if node.args else None):
                     self._report(source, SINK_BUILTINS[name], node)
+            elif name in FRAMEWORK_SINKS and name in self.from_imports:
+                if source := self.taint_of(node.args[0] if node.args else None):
+                    self._report(source, FRAMEWORK_SINKS[name], node)
             elif name in self.from_imports:
                 module, attr = self.from_imports[name]
                 self._check_dotted_sink(module, attr, node)
         elif isinstance(func, ast.Attribute):
+            attr = func.attr
+            # cursor.execute(f"... {tainted} ..."): SQL injection. Only the query
+            # itself counts; a tainted value in the params tuple is the safe,
+            # parameterised form and must never be reported.
+            if attr in SQL_METHODS and node.args:
+                if source := self.taint_of(node.args[0]):
+                    self._report(source, f"sql {attr} (injection)", node)
+                    return
             dotted = _dotted(func)
             if not dotted:
                 return

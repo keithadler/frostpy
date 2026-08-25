@@ -72,6 +72,63 @@ one line per capability, with a note saying where. The first check passes.
 Then read the file and delete what should not be allowed; the check starts
 refusing it.
 
+## Taint: is it a capability, or a vulnerability?
+
+Capability detection answers "can this code `exec`?". Taint answers the
+question that decides whether it is a bug: does a value from the request, the
+command line, the environment or stdin *flow into* it.
+
+```python
+@app.route("/ping")
+def ping():
+    host = request.args.get("host")
+    return subprocess.run(f"ping -c1 {host}", shell=True)
+#   audit: request.args -> subprocess.run(shell=True)   <- command injection
+
+def housekeeping():
+    subprocess.run(["ls", "-la"])
+#   capability: process.subprocess. Not a flow, not reported as one.
+```
+
+Sources: `sys.argv`, `os.environ`, `input()`, socket reads, the contents of a
+file opened from a tainted path, and web request objects (Flask, Django and
+FastAPI all funnel user input through `request`). Sinks: `eval`/`exec`,
+`os.system`, `subprocess` (flagged as injection with `shell=True`),
+`pickle`/`marshal`/`yaml.load`, `importlib`, SQL `cursor.execute`,
+`render_template_string` and `jinja2.Template` (SSTI), `mark_safe` (XSS), and
+`send_file` (traversal).
+
+The SQL check is the one worth calling out: a tainted *query string* is
+injection, a tainted *parameter* is the safe form and is never reported.
+
+```python
+cur.execute(f"SELECT * FROM u WHERE n = '{request.args['n']}'")  # reported
+cur.execute("SELECT * FROM u WHERE n = ?", (request.args["n"],))  # not reported
+```
+
+Taint dies at any call the analysis cannot see through, so `sanitize(x)` ends
+the chain rather than guessing, and function scopes do not leak into each
+other. On pip's 389 files it reports zero flows.
+
+## Living with it
+
+```bash
+frostpy src --format sarif > frostpy.sarif   # code scanning
+frostpy src --baseline frostpy-baseline.txt  # only what is new
+```
+
+- **Baselines.** `--update-baseline` records today's findings so you can adopt
+  a policy on a codebase with history; new findings still fail. Fingerprints
+  are stable, so a finding that moves down the file is not a new one.
+- **Inline suppressions.** `# frostpy: allow process.subprocess -- vetted, fixed argv`.
+  The capability must be named and the reason is mandatory: an exception
+  nobody explained is the thing this tool exists to prevent.
+- **Expiring grants.** `may use pickle until 2026-12-01`. After the date it
+  stops granting and the denial says which line lapsed; a warning fires in the
+  fortnight before.
+- **CI.** `--format github` annotates the pull request; a `.pre-commit-hooks.yaml`
+  ships in the repo.
+
 ## Capabilities
 
 Eight families. `frostpy capabilities` prints the full taxonomy.
@@ -118,19 +175,26 @@ One rule per line; `--` starts a comment.
 
 ```
 policy "<name>"
-may use <capability> [in "<glob>"]
+may use <capability> [in "<glob>"] [until YYYY-MM-DD]
 forbid <capability>
 ```
 
 Everything not granted is denied. A `forbid` beats a `may use`, so you can
-grant a family and carve one member out of it.
+grant a family and carve one member out of it. An `until` date makes the grant
+lapse on its own, so the exception you gave yourself in March is not still
+holding the door open in December.
 
 ## Status
 
-Early (0.1.0), but real: the extractor resolves import aliases, `from`
-imports, submodules and shadowing; the checker supports scoped grants and
-`forbid`. Run over pip's 389 files it reports 301 capability uses and every
-one checked by hand was a true positive.
+Early (0.1.0), but real. The extractor resolves import aliases, `from`
+imports, submodules and shadowing; the checker supports scoped grants,
+`forbid`, expiring grants, baselines and inline suppressions; taint covers
+command injection, SQL injection, SSTI, XSS and traversal. 84 tests.
+
+Run over pip's 389 files it reports 301 capability uses and **zero** taint
+flows, and every capability checked by hand was a true positive. Run over a
+Flask app with eight planted bugs it finds all eight and reports neither the
+parameterised query nor the hardcoded subprocess calls.
 
 ## License
 
