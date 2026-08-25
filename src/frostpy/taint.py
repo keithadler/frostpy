@@ -123,13 +123,25 @@ ASYNC_PROCESS_FUNCS: frozenset[str] = frozenset(
 class TaintAnalyzer(ast.NodeVisitor):
     """Track tainted names within a function scope and report sinks they reach."""
 
-    def __init__(self, file: str, source: str, modules: dict[str, str], from_imports: dict[str, tuple[str, str]]):
+    def __init__(
+        self,
+        file: str,
+        source: str,
+        modules: dict[str, str],
+        from_imports: dict[str, tuple[str, str]],
+        sink_params: dict[str, dict[int, str]] | None = None,
+        tainted_returns: dict[str, str] | None = None,
+    ):
         self.file = file
         self.source = source
         self.modules = modules
         self.from_imports = from_imports
         self.flows: list[Flow] = []
         self.tainted: dict[str, str] = {}  # name -> source label
+        # One-hop interprocedural: which local helpers carry taint to a sink,
+        # and which return an untrusted value.
+        self.sink_params = sink_params or {}
+        self.tainted_returns = tainted_returns or {}
 
     # -- helpers ---------------------------------------------------------
     def _expr(self, node: ast.AST) -> str:
@@ -203,6 +215,9 @@ class TaintAnalyzer(ast.NodeVisitor):
         if isinstance(func, ast.Name):
             if func.id in SOURCE_CALLS and func.id not in self.tainted:
                 return SOURCE_CALLS[func.id]
+            # A local helper that returns untrusted input taints its caller.
+            if func.id in self.tainted_returns:
+                return self.tainted_returns[func.id]
             # open(tainted_path) yields a handle whose contents are untrusted:
             # the attacker chose the file, so what comes out of it is theirs.
             if func.id == "open":
@@ -273,6 +288,12 @@ class TaintAnalyzer(ast.NodeVisitor):
             elif name in FRAMEWORK_SINKS and name in self.from_imports:
                 if source := self.taint_of(node.args[0] if node.args else None):
                     self._report(source, FRAMEWORK_SINKS[name], node)
+            elif name in self.sink_params:
+                # run(tainted) where run() passes its parameter to a sink.
+                for index, arg in enumerate(node.args):
+                    sink = self.sink_params[name].get(index)
+                    if sink and (source := self.taint_of(arg)):
+                        self._report(source, f"{sink} (via {name}())", node)
             elif name in self.from_imports:
                 module, attr = self.from_imports[name]
                 self._check_dotted_sink(module, attr, node)
@@ -335,6 +356,59 @@ class TaintAnalyzer(ast.NodeVisitor):
         self._report(source, label, node)
 
 
+def _functions(tree: ast.AST) -> dict[str, ast.AST]:
+    """Top-level and nested function definitions by name."""
+    out: dict[str, ast.AST] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            out.setdefault(node.name, node)
+    return out
+
+
+def _sink_params(
+    fn: ast.AST, file: str, source: str, modules: dict[str, str], from_imports: dict[str, tuple[str, str]]
+) -> dict[int, str]:
+    """Which parameters of this function reach a sink, and which sink.
+
+    Computed by pretending each parameter is tainted in turn and asking the
+    ordinary analysis what happens. That reuses every sink rule rather than
+    duplicating them, so a helper can never drift from a direct call.
+    """
+    args = getattr(fn, "args", None)
+    if args is None:
+        return {}
+    names = [a.arg for a in [*args.posonlyargs, *args.args, *args.kwonlyargs]]
+    result: dict[int, str] = {}
+    for index, name in enumerate(names):
+        probe = TaintAnalyzer(file, source, modules, from_imports)
+        probe.tainted[name] = "\0probe"
+        for child in fn.body:  # type: ignore[attr-defined]
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            probe.visit(child)
+        for flow in probe.flows:
+            if flow.source == "\0probe":
+                result[index] = flow.sink
+                break
+    return result
+
+
+def _returns_taint(
+    fn: ast.AST, file: str, source: str, modules: dict[str, str], from_imports: dict[str, tuple[str, str]]
+) -> str | None:
+    """Does this function return an untrusted value with no argument needed?"""
+    probe = TaintAnalyzer(file, source, modules, from_imports)
+    for child in fn.body:  # type: ignore[attr-defined]
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        probe.visit(child)
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Return) and node.value is not None:
+            if source_label := probe.taint_of(node.value):
+                return source_label
+    return None
+
+
 def taint(file: str, source: str) -> list[Flow]:
     """Untrusted-input-to-sink flows in one file."""
     tree = ast.parse(source, filename=file)
@@ -343,6 +417,17 @@ def taint(file: str, source: str) -> list[Flow]:
 
     ex = Extractor(file, source)
     ex.visit(tree)
+    functions = _functions(tree)
+    sink_params = {
+        name: params
+        for name, fn in functions.items()
+        if (params := _sink_params(fn, file, source, ex.modules, ex.from_imports))
+    }
+    tainted_returns = {
+        name: label
+        for name, fn in functions.items()
+        if (label := _returns_taint(fn, file, source, ex.modules, ex.from_imports))
+    }
     flows: list[Flow] = []
     # Analyze each function separately (a fresh taint set), plus module level.
     scopes: list[ast.AST] = [tree]
@@ -350,7 +435,7 @@ def taint(file: str, source: str) -> list[Flow]:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             scopes.append(node)
     for scope in scopes:
-        analyzer = TaintAnalyzer(file, source, ex.modules, ex.from_imports)
+        analyzer = TaintAnalyzer(file, source, ex.modules, ex.from_imports, sink_params, tainted_returns)
         for child in scope.body if hasattr(scope, "body") else []:  # type: ignore[attr-defined]
             # do not descend into nested functions here; they get their own scope
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):

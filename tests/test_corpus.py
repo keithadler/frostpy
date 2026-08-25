@@ -42,18 +42,30 @@ class TestExpected:
         """Real packages must all parse; a new failure should be visible."""
         assert "PARSE ERROR" not in EXPECTED.read_text()
 
-    def test_no_taint_flows_in_maintained_packages(self):
-        """These libraries do not pipe untrusted input into a sink. If this
-        ever fires, it is either a real find or a false positive - both worth
-        stopping for."""
-        assert "TAINT" not in EXPECTED.read_text()
+    def test_taint_flows_stay_accounted_for(self):
+        """Every taint flow in mature libraries must be one somebody looked at.
 
-    def test_every_finding_names_a_known_capability(self):
+        There is exactly one: click reads $PAGER and hands it to Popen, which
+        is what $PAGER is for. It is safe (shlex.split into an argv list, no
+        shell=True) and the label says so by not saying "injection". A new
+        flow here is either a real find or a false positive; both are worth
+        stopping for.
+        """
+        flows = [line for line in EXPECTED.read_text().splitlines() if "TAINT" in line]
+        assert len(flows) == 1, flows
+        assert "click" in flows[0] and "os.environ->subprocess.Popen" in flows[0]
+        assert "injection" not in flows[0]
+
+    def test_every_finding_names_a_known_capability_or_a_flow(self):
         from frostpy.capabilities import MEMBER_CODES
 
         codes = set(MEMBER_CODES)
         for line in EXPECTED.read_text().splitlines():
             if not line:
+                continue
+            if "TAINT" in line:
+                # a flow line names source->sink, not a capability code
+                assert "->" in line, f"malformed taint line: {line[:90]}"
                 continue
             found = [word for word in line.split() if word in codes]
             assert found, f"no known capability in: {line[:90]}"

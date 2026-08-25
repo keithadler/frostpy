@@ -85,6 +85,7 @@ click@8.4.2/click/_compat.py:366:15 filesystem.open open(file, mode)
 click@8.4.2/click/_compat.py:368:11 filesystem.open open(file, mode, encoding=encoding, errors=errors)
 click@8.4.2/click/_termui_impl.py:418:34 env.read os.environ
 click@8.4.2/click/_termui_impl.py:418:34 env.read os.environ.get("PAGER", "")
+click@8.4.2/click/_termui_impl.py:422:15 TAINT os.environ->subprocess.Popen (via _pipepager()) _pipepager(pager_cmd_parts, color)
 click@8.4.2/click/_termui_impl.py:424:7 env.read os.environ
 click@8.4.2/click/_termui_impl.py:424:7 env.read os.environ.get("TERM")
 click@8.4.2/click/_termui_impl.py:516:15 env.read os.environ

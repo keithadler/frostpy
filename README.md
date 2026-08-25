@@ -106,9 +106,26 @@ cur.execute(f"SELECT * FROM u WHERE n = '{request.args['n']}'")  # reported
 cur.execute("SELECT * FROM u WHERE n = ?", (request.args["n"],))  # not reported
 ```
 
+It follows one hop through a local helper, because real code extracts
+`run_command(cmd)` and the danger does not stop being danger because it moved
+one function away:
+
+```python
+def run(cmd):
+    os.system(cmd)
+
+def main():
+    run(sys.argv[1])
+#   audit: sys.argv -> os.system (via run())
+```
+
+What a helper does is discovered by running the ordinary analysis with one
+parameter marked tainted, so a helper can never drift from a direct call, and
+only the parameter that actually reaches the sink counts.
+
 Taint dies at any call the analysis cannot see through, so `sanitize(x)` ends
 the chain rather than guessing, and function scopes do not leak into each
-other. On pip's 389 files it reports zero flows.
+other.
 
 ## Living with it
 
@@ -165,16 +182,17 @@ must not move:
 
 ```
 $ python scripts/corpus.py
-214 files, 3.3 MB, 166 findings, 1.4s: unchanged
+214 files, 3.3 MB, 167 findings, 2.0s: unchanged
 ```
 
-All 166 were checked by hand and every one is true: Flask really does `eval`
+All 167 were checked by hand and every one is true: Flask really does `eval`
 a config file, Jinja2 really does `exec` compiled templates and cache them
 with `pickle`, Werkzeug's debug console really does `exec`, attrs really does
-`eval` the `__init__` it generates. Across all 214 files there are **zero**
-taint flows, because none of these libraries pipes untrusted input into a
-sink. Loosen a rule by accident and the corpus prints the new findings as a
-diff and fails.
+`eval` the `__init__` it generates. There is exactly one taint flow in all
+214 files — click reads `$PAGER` and hands it to `Popen`, which is what
+`$PAGER` is for, and the label says `subprocess.Popen` rather than
+`injection` because click splits it into an argv list with no shell. Loosen a
+rule by accident and the corpus prints the new findings as a diff and fails.
 
 A name only counts when it really refers to the thing, so the analysis
 follows imports and respects scope:
@@ -217,7 +235,8 @@ Early (0.1.0), but real. The extractor resolves import aliases, `from`
 imports, submodules and shadowing; the checker supports scoped grants,
 `forbid`, expiring grants, shared bases (`extends`), baselines, inline
 suppressions and changed-lines mode; taint covers command injection (sync and
-async), SQL injection, SSTI, XSS and traversal. 105 tests plus a pinned
+async), SQL injection, SSTI, XSS and traversal, one hop through local
+helpers. 118 tests plus a pinned
 corpus of eight real packages.
 
 Run over pip's 389 files it reports 301 capability uses and **zero** taint
