@@ -16,6 +16,7 @@ from pathlib import Path
 from .capabilities import FAMILIES, FAMILY_SUMMARY, MEMBER_CODES
 from .extract import Use, extract
 from .policy import Policy, PolicyError, parse
+from .taint import Flow, taint
 
 SKIP_DIRS = {".git", ".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache", "build", "dist", ".tox"}
 
@@ -36,8 +37,15 @@ def discover(paths: list[str]) -> list[Path]:
 
 def analyze(paths: list[str]) -> tuple[list[Use], list[str]]:
     """(uses, errors). A file that does not parse is an error, never silence."""
+    uses, errors, _ = analyze_all(paths)
+    return uses, errors
+
+
+def analyze_all(paths: list[str]) -> tuple[list[Use], list[str], list[Flow]]:
+    """(uses, errors, taint flows) in one pass over the files."""
     uses: list[Use] = []
     errors: list[str] = []
+    flows: list[Flow] = []
     for file in discover(paths):
         try:
             source = file.read_text(encoding="utf-8")
@@ -46,9 +54,12 @@ def analyze(paths: list[str]) -> tuple[list[Use], list[str]]:
             continue
         try:
             uses.extend(extract(str(file), source))
+            flows.extend(taint(str(file), source))
         except SyntaxError as e:
             errors.append(f"{file}:{e.lineno}: syntax error: {e.msg}")
-    return uses, errors
+        except RecursionError:  # pragma: no cover - pathological file
+            errors.append(f"{file}: too deeply nested to analyze")
+    return uses, errors, flows
 
 
 def find_policy(start: Path) -> Path | None:
@@ -115,12 +126,18 @@ def run_init(paths: list[str], out, err) -> int:
 
 
 def run_audit(paths: list[str], out, err) -> int:
-    uses, errors = analyze(paths)
+    uses, errors, flows = analyze_all(paths)
     for message in errors:
         print(f"frostpy: {message}", file=err)
-    counts = Counter(u.capability for u in uses)
     files = len(discover(paths))
-    print(f"{files} files, {len(uses)} capability uses", file=out)
+    # Alarming things first: a flow is a vulnerability, a capability is a fact.
+    if flows:
+        print("UNTRUSTED INPUT REACHING A DANGEROUS SINK", file=out)
+        for f in flows:
+            print(f"  {f.file}:{f.line}:{f.column}  {f.source} -> {f.sink}: {f.expression}", file=out)
+        print("", file=out)
+    counts = Counter(u.capability for u in uses)
+    print(f"{files} files, {len(uses)} capability uses, {len(flows)} taint flows", file=out)
     for capability, count in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])):
         print(f"  {capability:<24} {count}", file=out)
     for capability in ("codegen.eval", "codegen.exec", "deserialize.pickle", "deserialize.yaml"):
