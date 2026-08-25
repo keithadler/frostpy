@@ -7,6 +7,19 @@ change the policy grammar or the output schema; the changelog will say so.
 
 ## [Unreleased]
 
+### Fixed
+
+- Branches merge instead of overwriting. `try: c = argv[1] except: c = "ls"`
+  left `c` clean because the handler's assignment won; now each branch runs
+  from the entry state and the results are unioned, so a variable tainted on
+  any path stays tainted. Straight-line reassignment still clears, because
+  `c = x; c = "safe"` really is safe. The fix immediately found a real flow
+  that was previously invisible: Django's interactive migration questioner
+  passes `input()` to `eval` across an if/elif/else.
+- Taint survives a container. `d = {"c": tainted}` then `d["c"]` is tainted,
+  nested dicts included; a clean container stays clean.
+- The walrus operator binds taint: `if (c := sys.argv[1])`.
+
 ## [0.2.0] - 2026-08-25
 
 The supply-chain release. frostpy now answers three questions no other

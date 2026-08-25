@@ -93,3 +93,48 @@ class TestNoFalsePositives:
             "    os.system(c)\n"
         )
         assert flows(src) == []
+
+
+class TestBranchesAndContainers:
+    """Straight-line reassignment clears taint; a branch does not.
+
+    `c = x; c = "safe"` really is safe, so it stays cleared. But in
+    `try: c = argv[1] except: c = "ls"`, c is tainted on one path and so is
+    tainted afterwards. That is what "may be tainted" means, and getting it
+    wrong loses real flows: it is what hid Django's input()->eval.
+    """
+
+    def test_try_except_reassignment_keeps_the_tainted_path(self):
+        src = "import os, sys\ntry:\n    c = sys.argv[1]\nexcept Exception:\n    c = 'ls'\nos.system(c)\n"
+        assert flows(src) == ["sys.argv->os.system"]
+
+    def test_if_else_with_one_tainted_branch(self):
+        src = "import os, sys\nif x:\n    c = sys.argv[1]\nelse:\n    c = 'ls'\nos.system(c)\n"
+        assert flows(src) == ["sys.argv->os.system"]
+
+    def test_straight_line_reassignment_still_clears(self):
+        src = "import os, sys\ncmd = sys.argv[1]\ncmd = 'safe'\nos.system(cmd)\n"
+        assert flows(src) == []
+
+    def test_both_branches_clean_is_clean(self):
+        src = "import os\nif x:\n    c = 'a'\nelse:\n    c = 'b'\nos.system(c)\n"
+        assert flows(src) == []
+
+    def test_walrus_binds_taint(self):
+        assert flows("import os, sys\nif (c := sys.argv[1]):\n    os.system(c)\n") == ["sys.argv->os.system"]
+
+    def test_walrus_on_a_constant_is_clean(self):
+        assert flows("import os\nif (c := 'ls'):\n    os.system(c)\n") == []
+
+    def test_taint_survives_a_dict(self):
+        assert flows("import os, sys\nd = {'c': sys.argv[1]}\nos.system(d['c'])\n") == ["sys.argv->os.system"]
+
+    def test_taint_survives_a_list(self):
+        assert flows("import os, sys\na = [sys.argv[1]]\nos.system(a[0])\n") == ["sys.argv->os.system"]
+
+    def test_taint_survives_a_nested_dict(self):
+        src = "import os, sys\ncfg = {'a': {'b': sys.argv[1]}}\nos.system(cfg['a']['b'])\n"
+        assert flows(src) == ["sys.argv->os.system"]
+
+    def test_a_clean_container_is_clean(self):
+        assert flows("import os\nd = {'c': 'ls'}\nos.system(d['c'])\n") == []

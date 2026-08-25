@@ -324,6 +324,15 @@ class TaintAnalyzer(ast.NodeVisitor):
                 if t := self.taint_of(element):
                     return t
             return None
+        if isinstance(node, ast.Dict):
+            # A dict holding a tainted value is tainted: taking it back out
+            # with d["k"] is a Subscript, which already reads through.
+            for value in node.values:
+                if value is not None and (t := self.taint_of(value)):
+                    return t
+            return None
+        if isinstance(node, ast.NamedExpr):  # walrus: (c := tainted)
+            return self.taint_of(node.value)
         if isinstance(node, ast.Starred):
             return self.taint_of(node.value)
         if isinstance(node, ast.Await):
@@ -385,6 +394,15 @@ class TaintAnalyzer(ast.NodeVisitor):
                     else:
                         self.bulk.pop(sub.id, None)
 
+    def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
+        """`if (c := sys.argv[1]):` binds c, and it is tainted."""
+        self.generic_visit(node)
+        if isinstance(node.target, ast.Name):
+            if source := self.taint_of(node.value):
+                self.tainted[node.target.id] = source
+            if secret := self.bulk_secret(node.value):
+                self.bulk[node.target.id] = secret
+
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         self.generic_visit(node)
         if isinstance(node.target, ast.Name):
@@ -397,6 +415,55 @@ class TaintAnalyzer(ast.NodeVisitor):
         if isinstance(node.target, ast.Name):
             if source := self.taint_of(node.value):
                 self.tainted[node.target.id] = source
+
+    # -- branches merge, they do not overwrite ----------------------------
+    # Straight-line reassignment clears taint, which is deliberate: `c = x;
+    # c = "safe"` really is safe. But branches are not straight line. In
+    # `try: c = argv[1] except: c = "ls"`, c is tainted on one path, so it is
+    # tainted afterwards. Each branch runs from the entry state and the
+    # results are unioned - a variable cleared on one path but tainted on
+    # another stays tainted, which is what "may be tainted" means.
+    def _branch(
+        self, entry_tainted: dict[str, str], entry_bulk: dict[str, str], body: list[ast.stmt]
+    ) -> tuple[dict[str, str], dict[str, str]]:
+        self.tainted = dict(entry_tainted)
+        self.bulk = dict(entry_bulk)
+        for statement in body:
+            self.visit(statement)
+        return self.tainted, self.bulk
+
+    def visit_If(self, node: ast.If) -> None:
+        self.visit(node.test)
+        entry = (dict(self.tainted), dict(self.bulk))
+        taken = self._branch(*entry, node.body)
+        other = self._branch(*entry, node.orelse)
+        self.tainted = {**other[0], **taken[0]}
+        self.bulk = {**other[1], **taken[1]}
+
+    def visit_Try(self, node: ast.Try) -> None:
+        entry = (dict(self.tainted), dict(self.bulk))
+        states = [self._branch(*entry, node.body)]
+        for handler in node.handlers:
+            self.visit_ExceptHandler_body(handler, entry)
+            states.append((dict(self.tainted), dict(self.bulk)))
+        if node.orelse:
+            states.append(self._branch(*states[0], node.orelse))
+        merged_tainted: dict[str, str] = {}
+        merged_bulk: dict[str, str] = {}
+        for tainted, bulk in states:
+            merged_tainted.update(tainted)
+            merged_bulk.update(bulk)
+        self.tainted, self.bulk = merged_tainted, merged_bulk
+        for statement in node.finalbody:
+            self.visit(statement)
+
+    # Python 3.11 `except*`
+    visit_TryStar = visit_Try  # type: ignore[assignment]
+
+    def visit_ExceptHandler_body(
+        self, handler: ast.ExceptHandler, entry: tuple[dict[str, str], dict[str, str]]
+    ) -> None:
+        self._branch(*entry, handler.body)
 
     def visit_For(self, node: ast.For) -> None:
         # `for arg in sys.argv[1:]` taints the loop variable
