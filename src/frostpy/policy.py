@@ -16,6 +16,7 @@ import fnmatch
 import re
 from dataclasses import dataclass, field
 from datetime import date
+from pathlib import Path
 
 from .capabilities import covers, resolve_capability
 
@@ -45,6 +46,7 @@ class Policy:
     name: str = "unnamed"
     rules: list[Rule] = field(default_factory=list)
     path: str | None = None
+    extends: list[str] = field(default_factory=list)
 
     def verdict(self, capability: str, file: str, today: date | None = None) -> tuple[bool, Rule | None]:
         """(allowed, rule). A `forbid` beats a `may use`; default is deny.
@@ -84,6 +86,7 @@ class Policy:
 
 
 _POLICY = re.compile(r'^policy\s+"([^"]*)"$')
+_EXTENDS = re.compile(r'^extends\s+"([^"]*)"$')
 _MAY = re.compile(r'^may use\s+(.+?)(?:\s+in\s+"([^"]*)")?(?:\s+until\s+(\d{4}-\d{2}-\d{2}))?$')
 _FORBID = re.compile(r"^forbid\s+(.+)$")
 
@@ -97,6 +100,9 @@ def parse(text: str, path: str | None = None) -> Policy:
             continue
         if m := _POLICY.match(body):
             policy.name = m.group(1)
+            continue
+        if m := _EXTENDS.match(body):
+            policy.extends.append(m.group(1))
             continue
         forbid = False
         until: date | None = None
@@ -115,4 +121,32 @@ def parse(text: str, path: str | None = None) -> Policy:
         if capability is None:
             raise PolicyError(f"line {number}: unknown capability {words!r}")
         policy.rules.append(Rule(capability, glob, note, number, forbid, until))
+    return policy
+
+
+def load(path: Path, _seen: frozenset[Path] = frozenset()) -> Policy:
+    """Parse a policy and merge in every base it `extends`.
+
+    A base is resolved relative to the file that names it, so a shared policy
+    can live one directory up or in a package. The child's rules come last,
+    which matters only for `forbid`: a base that forbids something stays
+    forbidden, because an inherited prohibition you can silently drop is not a
+    prohibition.
+    """
+    path = path.resolve()
+    if path in _seen:
+        raise PolicyError(f"{path}: circular extends")
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as e:
+        raise PolicyError(f"{path}: {e}") from e
+    policy = parse(text, str(path))
+    if not policy.extends:
+        return policy
+    merged: list[Rule] = []
+    for base in policy.extends:
+        parent = load((path.parent / base).resolve(), _seen | {path})
+        merged.extend(parent.rules)
+    merged.extend(policy.rules)
+    policy.rules = merged
     return policy

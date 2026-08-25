@@ -18,8 +18,9 @@ from pathlib import Path
 
 from . import baseline as baseline_mod
 from .capabilities import FAMILIES, FAMILY_SUMMARY, MEMBER_CODES
+from .changed import changed_lines, touches
 from .extract import Use, extract
-from .policy import Policy, PolicyError, parse
+from .policy import Policy, PolicyError, load
 from .report import Finding, emit
 from .suppress import suppressed, suppressions
 from .taint import Flow, taint
@@ -115,16 +116,25 @@ def _findings(
     return out
 
 
-def run_check(paths: list[str], out, err, fmt: str, baseline: str | None, update: bool, today: date) -> int:
+def run_check(
+    paths: list[str],
+    out,
+    err,
+    fmt: str,
+    baseline: str | None,
+    update: bool,
+    today: date,
+    diff: str | None = None,
+) -> int:
     policy_path = find_policy(Path(paths[0] if paths else "."))
     if policy_path is None:
         print("frostpy: no frostpy.policy found; denying everything", file=err)
         policy = Policy()
     else:
         try:
-            policy = parse(policy_path.read_text(encoding="utf-8"), str(policy_path))
+            policy = load(policy_path)
         except PolicyError as e:
-            print(f"frostpy: {policy_path}: {e}", file=err)
+            print(f"frostpy: {e}", file=err)
             return 2
     uses, errors, flows, marks = analyze_all(paths)
     for message in errors:
@@ -136,6 +146,17 @@ def run_check(paths: list[str], out, err, fmt: str, baseline: str | None, update
             print(f'frostpy: policy line {rule.line}: "{rule.capability}" expires in {days} days', file=err)
 
     findings = _findings(uses, flows, policy, marks, today)
+    if diff:
+        changed = changed_lines(diff, Path.cwd())
+        if changed is None:
+            print(f"frostpy: could not read a diff against {diff!r}; judging every line", file=err)
+        else:
+            root = Path.cwd()
+            before = len(findings)
+            findings = [f for f in findings if touches(changed, f.file, f.line, root)]
+            held = before - len(findings)
+            if held and fmt == "text":
+                print(f"frostpy: {held} findings on unchanged lines not shown", file=err)
     if update and baseline:
         baseline_mod.write(Path(baseline), findings)
         print(f"frostpy: wrote {len(findings)} findings to {baseline}", file=err)
@@ -208,6 +229,7 @@ USAGE = """frostpy - a deny-by-default capability linter for Python
   --format text|json|sarif|github   output format (default text)
   --baseline <file>                 report only findings not in the baseline
   --update-baseline                 rewrite the baseline from today's findings
+  --diff <ref>                      report only findings on lines changed since ref
   --today YYYY-MM-DD                evaluate expiring grants as of this date
 
 exit: 0 clean, 1 findings, 2 error
@@ -225,6 +247,7 @@ def main(argv: list[str] | None = None, out=None, err=None) -> int:
     fmt = "text"
     baseline: str | None = None
     update = False
+    diff: str | None = None
     today = date.today()
     positional: list[str] = []
     i = 0
@@ -241,6 +264,12 @@ def main(argv: list[str] | None = None, out=None, err=None) -> int:
             baseline = argv[i] if i < len(argv) else None
         elif arg == "--update-baseline":
             update = True
+        elif arg == "--diff":
+            i += 1
+            diff = argv[i] if i < len(argv) else None
+            if diff is None:
+                print("frostpy: --diff needs a git ref", file=err)
+                return 2
         elif arg == "--today":
             i += 1
             try:
@@ -265,7 +294,7 @@ def main(argv: list[str] | None = None, out=None, err=None) -> int:
         return run_init(rest or ["."], out, err)
     if command == "audit":
         return run_audit(rest or ["."], out, err)
-    return run_check(positional, out, err, fmt, baseline, update, today)
+    return run_check(positional, out, err, fmt, baseline, update, today, diff)
 
 
 if __name__ == "__main__":  # pragma: no cover

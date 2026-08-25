@@ -112,6 +112,13 @@ FRAMEWORK_SINKS: dict[str, str] = {
 #: a tainted parameter passed separately is the safe, parameterised form.
 SQL_METHODS: frozenset[str] = frozenset({"execute", "executemany", "executescript", "raw"})
 
+#: Async process spawners. `create_subprocess_shell` runs through a shell, so a
+#: tainted command is injection with no keyword to check.
+ASYNC_PROCESS_MODULES: frozenset[str] = frozenset({"asyncio", "anyio", "trio"})
+ASYNC_PROCESS_FUNCS: frozenset[str] = frozenset(
+    {"create_subprocess_shell", "create_subprocess_exec", "run_process", "open_process"}
+)
+
 
 class TaintAnalyzer(ast.NodeVisitor):
     """Track tainted names within a function scope and report sinks they reach."""
@@ -295,6 +302,21 @@ class TaintAnalyzer(ast.NodeVisitor):
             return
         if module == "subprocess" and attr in SUBPROCESS_FUNCS:
             self._check_subprocess(attr, node)
+            return
+        # asyncio.create_subprocess_shell(tainted) is command injection by
+        # construction: the name says shell, so there is no shell= to check.
+        if module in ASYNC_PROCESS_MODULES and attr in ASYNC_PROCESS_FUNCS:
+            if source := self.taint_of(node.args[0] if node.args else None):
+                shell = attr.endswith("_shell") or self._has_shell_true(node)
+                label = f"{module}.{attr}" + (" (injection)" if shell else "")
+                self._report(source, label, node)
+
+    @staticmethod
+    def _has_shell_true(node: ast.Call) -> bool:
+        return any(
+            kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value is True
+            for kw in node.keywords
+        )
 
     def _check_subprocess(self, attr: str, node: ast.Call) -> None:
         """A tainted command is a sink; with shell=True it is command injection."""

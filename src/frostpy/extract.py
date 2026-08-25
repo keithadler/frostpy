@@ -97,6 +97,14 @@ MODULE_ATTRS: dict[str, dict[str, str]] = {
     },
     "aiohttp": {"ClientSession": "network.http", "request": "network.http"},
     "urllib.request": {"urlopen": "network.urlopen", "urlretrieve": "network.urlopen"},
+    "asyncio": {
+        "create_subprocess_shell": "process.subprocess",
+        "create_subprocess_exec": "process.subprocess",
+        "open_connection": "network.socket",
+        "start_server": "network.socket",
+    },
+    "anyio": {"run_process": "process.subprocess", "open_process": "process.subprocess"},
+    "trio": {"run_process": "process.subprocess", "open_process": "process.subprocess"},
     "importlib": {"import_module": "importing.dynamic"},
     "ctypes": {"CDLL": "native.ctypes", "WinDLL": "native.ctypes", "cdll": "native.ctypes"},
 }

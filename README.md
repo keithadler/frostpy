@@ -115,6 +115,7 @@ other. On pip's 389 files it reports zero flows.
 ```bash
 frostpy src --format sarif > frostpy.sarif   # code scanning
 frostpy src --baseline frostpy-baseline.txt  # only what is new
+frostpy src --diff origin/main               # only lines this branch changed
 ```
 
 - **Baselines.** `--update-baseline` records today's findings so you can adopt
@@ -126,6 +127,13 @@ frostpy src --baseline frostpy-baseline.txt  # only what is new
 - **Expiring grants.** `may use pickle until 2026-12-01`. After the date it
   stops granting and the denial says which line lapsed; a warning fires in the
   fortnight before.
+- **Changed lines only.** `--diff origin/main` judges what this branch added
+  and holds back what it inherited — the gentlest way to put a gate on a
+  codebase with history.
+- **Shared policies.** `extends "../shared/base.policy"` merges a base, so a
+  team can keep one policy and let each service add to it. An inherited
+  `forbid` cannot be granted away by a child: a prohibition you can silently
+  drop is not a prohibition.
 - **CI.** `--format github` annotates the pull request; a `.pre-commit-hooks.yaml`
   ships in the repo.
 
@@ -175,6 +183,7 @@ One rule per line; `--` starts a comment.
 
 ```
 policy "<name>"
+extends "<path to another policy>"
 may use <capability> [in "<glob>"] [until YYYY-MM-DD]
 forbid <capability>
 ```
@@ -188,8 +197,9 @@ holding the door open in December.
 
 Early (0.1.0), but real. The extractor resolves import aliases, `from`
 imports, submodules and shadowing; the checker supports scoped grants,
-`forbid`, expiring grants, baselines and inline suppressions; taint covers
-command injection, SQL injection, SSTI, XSS and traversal. 84 tests.
+`forbid`, expiring grants, shared bases (`extends`), baselines, inline
+suppressions and changed-lines mode; taint covers command injection (sync and
+async), SQL injection, SSTI, XSS and traversal. 98 tests.
 
 Run over pip's 389 files it reports 301 capability uses and **zero** taint
 flows, and every capability checked by hand was a true positive. Run over a
