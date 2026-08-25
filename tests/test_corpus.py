@@ -56,6 +56,26 @@ class TestExpected:
         assert "click" in flows[0] and "os.environ->subprocess.Popen" in flows[0]
         assert "injection" not in flows[0]
 
+    def test_no_mature_package_reaches_an_alarming_capability_on_import(self):
+        """Importing these libraries must not open a socket, spawn a process
+        or eval anything. The three import-time uses that do exist are
+        `__import__` of an optional dependency, which is ordinary."""
+        from frostpy.deps import ALARMING_AT_IMPORT
+
+        for line in EXPECTED.read_text().splitlines():
+            if "@import" not in line:
+                continue
+            for capability in ALARMING_AT_IMPORT:
+                assert f" {capability} @import" not in line, line[:100]
+
+    def test_import_time_is_recorded_for_every_capability_use(self):
+        """A finding that lost its @import/@call marker means the analysis
+        stopped answering when the code runs."""
+        for line in EXPECTED.read_text().splitlines():
+            if not line or "TAINT" in line or "PARSE ERROR" in line or "TOO DEEP" in line:
+                continue
+            assert "@import" in line or "@call" in line, line[:100]
+
     def test_every_finding_names_a_known_capability_or_a_flow(self):
         from frostpy.capabilities import MEMBER_CODES
 

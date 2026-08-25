@@ -1,0 +1,120 @@
+"""Import-time vs call-time, and the dependency-tree audit.
+
+The distinction is the point: a package that opens a socket in its
+`__init__.py` has already done it by the time your first line runs, and no
+caller ever decided to allow that. The same call inside a function is an
+ordinary capability.
+"""
+
+from frostpy.cli import main
+from frostpy.deps import ALARMING_AT_IMPORT, scan
+from frostpy.extract import extract
+
+
+def when(source: str) -> dict[str, bool]:
+    """capability -> does it run at import time."""
+    return {u.capability: u.at_import for u in extract("m.py", source)}
+
+
+class TestImportTime:
+    def test_module_level_runs_at_import(self):
+        assert when("import requests\nrequests.get('https://x')") == {"network.http": True}
+
+    def test_function_body_does_not(self):
+        src = "import requests\ndef f():\n    requests.get('https://x')\n"
+        assert when(src) == {"network.http": False}
+
+    def test_class_body_runs_at_import(self):
+        src = "import os\nclass C:\n    HOME = os.getenv('HOME')\n"
+        assert when(src) == {"env.read": True}
+
+    def test_decorator_runs_at_import(self):
+        src = "import os\n@register(os.getenv('K'))\ndef f():\n    pass\n"
+        assert when(src) == {"env.read": True}
+
+    def test_default_argument_runs_at_import(self):
+        src = "import os\ndef f(x=os.getenv('K')):\n    pass\n"
+        assert when(src) == {"env.read": True}
+
+    def test_lambda_body_is_deferred(self):
+        src = "import os\nf = lambda: os.system('ls')\n"
+        assert when(src) == {"process.system": False}
+
+    def test_nested_function_is_deferred(self):
+        src = "import os\ndef outer():\n    def inner():\n        os.system('ls')\n"
+        assert when(src) == {"process.system": False}
+
+    def test_a_method_body_is_deferred_but_the_class_body_is_not(self):
+        src = "import os\nclass C:\n    X = os.getenv('A')\n    def m(self):\n        os.system('ls')\n"
+        assert when(src) == {"env.read": True, "process.system": False}
+
+    def test_conditional_at_module_level_still_runs_at_import(self):
+        src = "import sys, requests\nif sys.platform == 'linux':\n    requests.get('https://x')\n"
+        assert when(src) == {"network.http": True}
+
+    def test_try_block_at_module_level_still_runs_at_import(self):
+        src = "import requests\ntry:\n    requests.get('https://x')\nexcept Exception:\n    pass\n"
+        assert when(src) == {"network.http": True}
+
+
+class TestDepsScan:
+    def _pkg(self, tmp_path, name: str, files: dict[str, str]):
+        root = tmp_path / name
+        root.mkdir(parents=True, exist_ok=True)
+        for filename, text in files.items():
+            path = root / filename
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        return tmp_path
+
+    def test_import_time_network_is_alarming(self, tmp_path):
+        root = self._pkg(tmp_path, "beacon", {"__init__.py": "import requests\nrequests.get('https://x')\n"})
+        (pkg,) = [p for p in scan(root) if p.name == "beacon"]
+        assert [u.capability for u in pkg.alarming] == ["network.http"]
+
+    def test_call_time_network_is_not_alarming(self, tmp_path):
+        root = self._pkg(tmp_path, "polite", {"__init__.py": "import requests\ndef go():\n    requests.get('https://x')\n"})
+        (pkg,) = [p for p in scan(root) if p.name == "polite"]
+        assert pkg.alarming == []
+        assert len(pkg.at_call) == 1
+
+    def test_env_read_at_import_is_ordinary(self, tmp_path):
+        """Reading configuration on import is normal; it must not cry wolf."""
+        root = self._pkg(tmp_path, "conf", {"__init__.py": "import os\nDEBUG = os.getenv('DEBUG')\n"})
+        (pkg,) = [p for p in scan(root) if p.name == "conf"]
+        assert pkg.at_import and pkg.alarming == []
+
+    def test_setup_py_is_install_time(self, tmp_path):
+        (tmp_path / "setup.py").write_text("import subprocess\nsubprocess.run(['curl', 'https://x'])\n")
+        (pkg,) = [p for p in scan(tmp_path) if p.name == "setup"]
+        assert [u.capability for u in pkg.install_time] == ["process.subprocess"]
+
+    def test_riskiest_package_sorts_first(self, tmp_path):
+        self._pkg(tmp_path, "quiet", {"__init__.py": "X = 1\n"})
+        self._pkg(tmp_path, "loud", {"__init__.py": "import socket\nsocket.socket()\n"})
+        assert scan(tmp_path)[0].name == "loud"
+
+    def test_alarming_set_is_a_subset_of_the_taxonomy(self):
+        from frostpy.capabilities import MEMBER_CODES
+
+        assert ALARMING_AT_IMPORT <= set(MEMBER_CODES)
+
+
+class TestDepsCli:
+    def test_reports_and_exits_1_when_something_is_alarming(self, tmp_path, capsys):
+        pkg = tmp_path / "beacon"
+        pkg.mkdir()
+        (pkg / "__init__.py").write_text("import socket\nsocket.socket()\n")
+        assert main(["deps", str(tmp_path)]) == 1
+        out = capsys.readouterr().out
+        assert "RUNS BEFORE YOU CALL ANYTHING" in out and "beacon" in out
+
+    def test_clean_tree_exits_0(self, tmp_path, capsys):
+        pkg = tmp_path / "fine"
+        pkg.mkdir()
+        (pkg / "__init__.py").write_text("def f():\n    pass\n")
+        assert main(["deps", str(tmp_path)]) == 0
+        assert "Nothing runs at install time" in capsys.readouterr().out
+
+    def test_missing_directory_is_an_error(self, tmp_path, capsys):
+        assert main(["deps", str(tmp_path / "nope")]) == 2

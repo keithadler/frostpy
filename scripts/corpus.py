@@ -95,7 +95,12 @@ def main() -> int:
             try:
                 for use in extract(str(relative), source):
                     expression = " ".join(use.expression.split())[:80]
-                    lines.append(f"{label}/{relative}:{use.line}:{use.column} {use.capability} {expression}")
+                    # Pin when it runs, not just that it happens: a regression
+                    # in the import-time analysis must fail here too.
+                    when = "@import" if use.at_import else "@call"
+                    lines.append(
+                        f"{label}/{relative}:{use.line}:{use.column} {use.capability} {when} {expression}"
+                    )
                 for flow in taint(str(relative), source):
                     expression = " ".join(flow.expression.split())[:80]
                     lines.append(f"{label}/{relative}:{flow.line}:{flow.column} TAINT {flow.source}->{flow.sink} {expression}")

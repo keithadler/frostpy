@@ -22,9 +22,15 @@ class Use:
     line: int
     column: int
     expression: str
+    #: True when this runs merely by importing the module, rather than when
+    #: some function is called. Importing is not a decision the caller makes
+    #: per use, so a network call or a subprocess here is a different and
+    #: worse thing than the same call inside a function.
+    at_import: bool = False
 
     def __str__(self) -> str:  # pragma: no cover - convenience only
-        return f"{self.file}:{self.line}:{self.column}: {self.capability}: {self.expression}"
+        when = " [import-time]" if self.at_import else ""
+        return f"{self.file}:{self.line}:{self.column}: {self.capability}{when}: {self.expression}"
 
 
 #: module -> {attribute: capability}. `subprocess.run` -> process.subprocess
@@ -166,6 +172,10 @@ class Extractor(ast.NodeVisitor):
         # alias -> (module, attribute), e.g. {"system": ("os", "system")}
         self.from_imports: dict[str, tuple[str, str]] = {}
         self.scopes = _Scopes()
+        # How many function bodies deep we are. Zero means this code runs when
+        # the module is imported: module level, a class body, a decorator or a
+        # default argument all execute at import.
+        self.deferred = 0
 
     # -- helpers ---------------------------------------------------------
     def _expr(self, node: ast.AST) -> str:
@@ -185,6 +195,7 @@ class Extractor(ast.NodeVisitor):
                 line=getattr(node, "lineno", 0),
                 column=getattr(node, "col_offset", 0),
                 expression=self._expr(node),
+                at_import=self.deferred == 0,
             )
         )
 
@@ -217,15 +228,37 @@ class Extractor(ast.NodeVisitor):
 
     # -- scopes ----------------------------------------------------------
     def _visit_function(self, node: ast.AST) -> None:
+        # Decorators and default arguments are evaluated where the `def` is,
+        # so they keep the current deferral; only the body is deferred.
+        for decorator in node.decorator_list:  # type: ignore[attr-defined]
+            self.visit(decorator)
+        args = node.args  # type: ignore[attr-defined]
+        for default in [*args.defaults, *[d for d in args.kw_defaults if d is not None]]:
+            self.visit(default)
         self.scopes.push()
-        for arg in ast.walk(node.args):  # type: ignore[attr-defined]
+        for arg in ast.walk(args):
             if isinstance(arg, ast.arg):
                 self.scopes.bind(arg.arg)
-        self.generic_visit(node)
+        self.deferred += 1
+        for statement in node.body:  # type: ignore[attr-defined]
+            self.visit(statement)
+        self.deferred -= 1
         self.scopes.pop()
 
     visit_FunctionDef = _visit_function  # type: ignore[assignment]
     visit_AsyncFunctionDef = _visit_function  # type: ignore[assignment]
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        for default in [*node.args.defaults, *[d for d in node.args.kw_defaults if d is not None]]:
+            self.visit(default)
+        self.scopes.push()
+        for arg in ast.walk(node.args):
+            if isinstance(arg, ast.arg):
+                self.scopes.bind(arg.arg)
+        self.deferred += 1
+        self.visit(node.body)
+        self.deferred -= 1
+        self.scopes.pop()
 
     def visit_Assign(self, node: ast.Assign) -> None:
         for target in node.targets:

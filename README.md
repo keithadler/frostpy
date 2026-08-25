@@ -64,6 +64,7 @@ pip install frostpy
 frostpy init src > frostpy.policy   # grant what the code does today
 frostpy src                         # check; exit 1 on a denial, 2 on an error
 frostpy audit path/to/dep           # no policy: what does this reach for?
+frostpy deps                        # what does my installed tree do on import?
 frostpy capabilities                # the taxonomy
 ```
 
@@ -127,6 +128,34 @@ Taint dies at any call the analysis cannot see through, so `sanitize(x)` ends
 the chain rather than guessing, and function scopes do not leak into each
 other.
 
+## What did you just install?
+
+Python's distinguishing supply-chain risk is not that a package *can* run
+dangerous code. It is that installing one runs `setup.py` and importing one
+runs every module-level statement, both before you have called anything. A
+package that opens a socket in its `__init__.py` has already done it by the
+time your first line runs, and no caller chose that.
+
+frostpy separates **import-time** from **call-time**, and `frostpy deps` reads
+an installed tree and reports what runs before you call anything:
+
+```
+$ frostpy deps .venv/lib/python3.12/site-packages
+60 packages, 3737 files
+
+RUNS BEFORE YOU CALL ANYTHING
+
+  django  (3 on import)
+    import:  django/contrib/gis/gdal/libgdal.py:73 native.ctypes: CDLL(lib_path)
+    import:  django/core/files/locks.py:77 native.ctypes: WinDLL("kernel32")
+```
+
+That is the only thing flagged in a sixty-package environment, and it is true:
+importing that module really does load a C library. Celery's fifty-eight
+import-time uses are every one of them `os.getenv`, which is configuration, so
+they are counted and not flagged — the difference between reading a setting on
+import and opening a socket on import is the whole point.
+
 ## Living with it
 
 ```bash
@@ -153,6 +182,20 @@ frostpy src --diff origin/main               # only lines this branch changed
   drop is not a prohibition.
 - **CI.** `--format github` annotates the pull request; a `.pre-commit-hooks.yaml`
   ships in the repo.
+
+## How it compares
+
+[COMPARISON.md](COMPARISON.md) runs frostpy and bandit over the same pinned
+corpus, reproducibly. Short version: over seven mature libraries bandit reports
+159 findings, two thirds of them `assert` and `try/except/pass`, plus three
+"possible hardcoded password" hits on the strings `'lparen'`, `'None'` and
+`'with'` — token names in a parser. frostpy reports 166 capability facts, all
+hand-checked and true, and exactly one taint flow, also true.
+
+bandit asks whether a dangerous pattern is present. frostpy asks whether one is
+reachable from untrusted input, and separately whether your project ever agreed
+to it. bandit has the wider catalogue (weak hashes, TLS defaults, real
+hardcoded secrets) and frostpy models none of that. Use both.
 
 ## Capabilities
 
@@ -236,7 +279,8 @@ imports, submodules and shadowing; the checker supports scoped grants,
 `forbid`, expiring grants, shared bases (`extends`), baselines, inline
 suppressions and changed-lines mode; taint covers command injection (sync and
 async), SQL injection, SSTI, XSS and traversal, one hop through local
-helpers. 118 tests plus a pinned
+helpers; import-time is separated from call-time and `frostpy deps` audits an
+installed tree. 139 tests plus a pinned
 corpus of eight real packages.
 
 Run over pip's 389 files it reports 301 capability uses and **zero** taint

@@ -210,6 +210,22 @@ def run_audit(paths: list[str], out, err) -> int:
     return 0
 
 
+def run_deps(paths: list[str], out, err, verbose: bool = False) -> int:
+    """What did you install, and what does it do before you call anything?"""
+    from .deps import report, scan
+
+    if paths:
+        root = Path(paths[0])
+    else:
+        root = Path(next((p for p in sys.path if p.endswith("site-packages")), "."))
+        print(f"frostpy: scanning {root}", file=err)
+    if not root.is_dir():
+        print(f"frostpy: {root} is not a directory", file=err)
+        return 2
+    flagged = report(scan(root), out, verbose)
+    return 1 if flagged else 0
+
+
 def run_capabilities(out) -> int:
     for family in FAMILIES:
         print(f"{family:<12} {FAMILY_SUMMARY[family]}", file=out)
@@ -224,6 +240,7 @@ USAGE = """frostpy - a deny-by-default capability linter for Python
   frostpy <paths...>            check against the nearest frostpy.policy
   frostpy init <paths...>       print a policy granting what the code does today
   frostpy audit <paths...>      no policy: report what the code reaches for
+  frostpy deps [path]           what an installed tree does at install and import
   frostpy capabilities          print the taxonomy
 
   --format text|json|sarif|github   output format (default text)
@@ -294,6 +311,8 @@ def main(argv: list[str] | None = None, out=None, err=None) -> int:
         return run_init(rest or ["."], out, err)
     if command == "audit":
         return run_audit(rest or ["."], out, err)
+    if command == "deps":
+        return run_deps(rest, out, err, verbose="--verbose" in argv)
     return run_check(positional, out, err, fmt, baseline, update, today, diff)
 
 
