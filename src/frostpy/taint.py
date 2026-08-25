@@ -63,13 +63,26 @@ REQUEST_ATTRS: frozenset[str] = frozenset(
     }
 )
 
-#: Calls that preserve taint on their arguments.
+#: Calls that preserve taint on their arguments. The decoders matter as much
+#: as the string methods: a payload is usually base64 on the wire, and
+#: decoding it does not make it trustworthy.
 PRESERVING_CALLS: frozenset[str] = frozenset(
     {"str", "bytes", "repr", "format", "join", "strip", "lstrip", "rstrip",
      "lower", "upper", "replace", "split", "rsplit", "splitlines", "decode",
      "encode", "loads", "unquote", "unquote_plus", "get", "pop", "read",
-     "readline", "readlines", "title", "capitalize", "strip_tags", "first"}
+     "readline", "readlines", "title", "capitalize", "strip_tags", "first",
+     "json", "text", "b64decode", "b32decode", "b16decode", "a85decode",
+     "b85decode", "unhexlify", "decompress", "decodebytes"}
 )
+
+#: Fetching from the network returns somebody else's bytes. Treating a response
+#: body as untrusted is what catches download-and-execute, which is how several
+#: PyPI typosquats staged their payload.
+FETCH: dict[str, frozenset[str]] = {
+    "requests": frozenset({"get", "post", "put", "patch", "request", "head"}),
+    "httpx": frozenset({"get", "post", "put", "patch", "request", "stream"}),
+    "urllib.request": frozenset({"urlopen"}),
+}
 
 #: Sinks: capability -> label. Reached by a bare name or a dotted call.
 SINK_BUILTINS: dict[str, str] = {"eval": "eval", "exec": "exec", "compile": "compile"}
@@ -112,6 +125,33 @@ FRAMEWORK_SINKS: dict[str, str] = {
 #: a tainted parameter passed separately is the safe, parameterised form.
 SQL_METHODS: frozenset[str] = frozenset({"execute", "executemany", "executescript", "raw"})
 
+#: Path fragments that name a credential store. Reading one of these and
+#: sending it is exfiltration whatever the file turns out to contain.
+SECRET_PATHS: tuple[str, ...] = (
+    "/.aws/",
+    "/.ssh/",
+    "id_rsa",
+    "credentials",
+    "/.netrc",
+    ".docker/config",
+    "kube/config",
+    "/etc/passwd",
+    "/etc/shadow",
+    ".env",
+)
+
+#: Calls that send data off the machine. Used for exfiltration, which flows the
+#: other way from injection: not untrusted input reaching code, but secrets
+#: reaching the network.
+EGRESS: dict[str, frozenset[str]] = {
+    "requests": frozenset({"post", "put", "patch", "get", "request"}),
+    "httpx": frozenset({"post", "put", "patch", "get", "request", "stream"}),
+    "urllib.request": frozenset({"urlopen", "urlretrieve"}),
+}
+#: Socket and session methods that send. Matched on the method name, since the
+#: receiver is usually a local socket or client object.
+EGRESS_METHODS: frozenset[str] = frozenset({"send", "sendall", "sendto", "post", "put"})
+
 #: Async process spawners. `create_subprocess_shell` runs through a shell, so a
 #: tainted command is injection with no keyword to check.
 ASYNC_PROCESS_MODULES: frozenset[str] = frozenset({"asyncio", "anyio", "trio"})
@@ -138,6 +178,7 @@ class TaintAnalyzer(ast.NodeVisitor):
         self.from_imports = from_imports
         self.flows: list[Flow] = []
         self.tainted: dict[str, str] = {}  # name -> source label
+        self.bulk: dict[str, str] = {}  # name -> whole-secret label (for exfiltration)
         # One-hop interprocedural: which local helpers carry taint to a sink,
         # and which return an untrusted value.
         self.sink_params = sink_params or {}
@@ -162,6 +203,87 @@ class TaintAnalyzer(ast.NodeVisitor):
                 expression=self._expr(node),
             )
         )
+
+    # -- is this expression a bulk secret? ---------------------------------
+    # Exfiltration is the other direction from injection, and it needs a
+    # sharper rule to stay usable. Sending one named variable to a service is
+    # ordinary: `headers={"Authorization": os.environ["TOKEN"]}` is how every
+    # API client works. Sending the *whole* environment is not something a
+    # legitimate library does, and it is what the real supply-chain attacks
+    # did. So only bulk secrets count: os.environ itself, never one key of it.
+    def bulk_secret(self, node: ast.AST | None) -> str | None:
+        if node is None:
+            return None
+        # Python's AST has no parenthesised-expression node, so nothing to strip.
+        if isinstance(node, ast.Name):
+            return self.bulk.get(node.id)
+        if isinstance(node, ast.Attribute):
+            dotted = _dotted(node)
+            if dotted:
+                head, _, attr = dotted.rpartition(".")
+                root = head.split(".")[0] if head else ""
+                if attr in ("environ", "environb") and self._module(root) == "os":
+                    return "the whole environment"
+        if isinstance(node, ast.Call):
+            func = node.func
+            if isinstance(func, ast.Name):
+                if func.id == "open":
+                    return self._secret_path(node.args[0] if node.args else None)
+                if func.id in {"dict", "list", "tuple", "str", "repr", "bytes"}:
+                    for arg in node.args:
+                        if found := self.bulk_secret(arg):
+                            return found
+            if isinstance(func, ast.Attribute):
+                if func.attr in {"copy", "items", "keys", "values", "read", "dumps", "encode", "decode", "join"}:
+                    if found := self.bulk_secret(func.value):
+                        return found
+                    for arg in node.args:
+                        if found := self.bulk_secret(arg):
+                            return found
+        if isinstance(node, ast.JoinedStr):
+            for value in node.values:
+                if isinstance(value, ast.FormattedValue) and (found := self.bulk_secret(value.value)):
+                    return found
+        if isinstance(node, (ast.Dict,)):
+            for value in node.values:
+                if found := self.bulk_secret(value):
+                    return found
+        if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+            for element in node.elts:
+                if found := self.bulk_secret(element):
+                    return found
+        if isinstance(node, ast.BinOp):
+            return self.bulk_secret(node.left) or self.bulk_secret(node.right)
+        return None
+
+    def _fetch_label(self, func: ast.Attribute, attr: str) -> str | None:
+        """"server response" if `func` is a network fetch, else None."""
+        dotted = _dotted(func)
+        if not dotted:
+            return None
+        head, _, _ = dotted.rpartition(".")
+        root = head.split(".")[0] if head else ""
+        module = self._module(root)
+        if not module:
+            return None
+        rest = head.partition(".")[2]
+        full = f"{module}.{rest}" if rest else module
+        return "server response" if attr in FETCH.get(full, frozenset()) else None
+
+    @staticmethod
+    def _secret_path(node: ast.AST | None) -> str | None:
+        """A literal path that names a credential store."""
+        if node is None:
+            return None
+        text = ""
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                text += sub.value + " "
+        lowered = text.lower()
+        for marker in SECRET_PATHS:
+            if marker in lowered:
+                return f"a credential file ({marker})"
+        return None
 
     # -- is this expression tainted? --------------------------------------
     def taint_of(self, node: ast.AST | None) -> str | None:
@@ -233,6 +355,9 @@ class TaintAnalyzer(ast.NodeVisitor):
             attr = func.attr
             if attr in SOURCE_METHODS:
                 return SOURCE_METHODS[attr]
+            # requests.get(...) / urlopen(...): the response is somebody else's.
+            if label := self._fetch_label(func, attr):
+                return label
             # os.environ.get("X") / request.args.get("q") / json.loads(tainted)
             if attr in PRESERVING_CALLS:
                 if t := self.taint_of(func.value):
@@ -247,6 +372,7 @@ class TaintAnalyzer(ast.NodeVisitor):
     def visit_Assign(self, node: ast.Assign) -> None:
         self.generic_visit(node)
         source = self.taint_of(node.value)
+        secret = self.bulk_secret(node.value)
         for target in node.targets:
             for sub in ast.walk(target):
                 if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
@@ -254,6 +380,10 @@ class TaintAnalyzer(ast.NodeVisitor):
                         self.tainted[sub.id] = source
                     else:
                         self.tainted.pop(sub.id, None)
+                    if secret:
+                        self.bulk[sub.id] = secret
+                    else:
+                        self.bulk.pop(sub.id, None)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         self.generic_visit(node)
@@ -277,8 +407,38 @@ class TaintAnalyzer(ast.NodeVisitor):
         self.generic_visit(node)
 
     # -- sinks ------------------------------------------------------------
+    def _check_egress(self, node: ast.Call) -> bool:
+        """Is a bulk secret being sent off the machine? Returns True if reported."""
+        func = node.func
+        target: str | None = None
+        if isinstance(func, ast.Attribute):
+            dotted = _dotted(func)
+            if dotted:
+                head, _, attr = dotted.rpartition(".")
+                root = head.split(".")[0] if head else ""
+                module = self._module(root)
+                rest = head.partition(".")[2]
+                full = f"{module}.{rest}" if module and rest else module
+                if full and attr in EGRESS.get(full, frozenset()):
+                    target = f"{full}.{attr}"
+                elif attr in EGRESS_METHODS:
+                    target = attr
+        elif isinstance(func, ast.Name) and func.id in self.from_imports:
+            module, attr = self.from_imports[func.id]
+            if attr in EGRESS.get(module, frozenset()):
+                target = f"{module}.{attr}"
+        if target is None:
+            return False
+        for argument in [*node.args, *[kw.value for kw in node.keywords]]:
+            if secret := self.bulk_secret(argument):
+                self._report(secret, f"{target} (exfiltration)", node)
+                return True
+        return False
+
     def visit_Call(self, node: ast.Call) -> None:
         self.generic_visit(node)
+        if self._check_egress(node):
+            return
         func = node.func
         if isinstance(func, ast.Name):
             name = func.id

@@ -104,6 +104,12 @@ Use both. They overlap far less than the totals suggest.
   import, and what its `setup.py` does at install. On a 60-package environment
   it flagged exactly one thing — Django loading GDAL and `kernel32` through
   `ctypes` at import — which is true, and which nothing else surfaces.
+- **Exfiltration as its own direction.** Injection is untrusted input reaching
+  code. Exfiltration is secrets reaching the network, and it is what the real
+  PyPI attacks did. frostpy reports `dict(os.environ)` sent to a URL and stays
+  silent on `headers={"Authorization": os.environ["TOKEN"]}`, which is the
+  difference between a hijacked package and every API client ever written. On
+  5,404 files across 60 popular packages it finds zero of the former.
 - **Accuracy enforced, not claimed.** Every engine change runs against the
   pinned, hash-verified corpus and the findings must not move. Loosen a rule by
   accident and the diff fails the build.

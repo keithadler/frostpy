@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .extract import Use, extract
+from .taint import Flow, taint
 
 #: Capabilities that are alarming when they happen just because you imported
 #: something. Reading an environment variable at import is ordinary
@@ -53,6 +54,7 @@ class Package:
     at_import: list[Use] = field(default_factory=list)
     at_call: list[Use] = field(default_factory=list)
     install_time: list[Use] = field(default_factory=list)
+    flows: list[Flow] = field(default_factory=list)
     parse_errors: int = 0
 
     @property
@@ -61,9 +63,19 @@ class Package:
         return [u for u in self.at_import if u.capability in ALARMING_AT_IMPORT]
 
     @property
-    def risk(self) -> tuple[int, int, int]:
-        """Sort key: install-time code first, then import-time alarm, then size."""
-        return (len(self.install_time), len(self.alarming), len(self.at_import))
+    def exfiltration(self) -> list[Flow]:
+        """Secrets leaving the machine: the signature of a hijacked package."""
+        return [f for f in self.flows if "exfiltration" in f.sink]
+
+    @property
+    def risk(self) -> tuple[int, int, int, int]:
+        """Sort key: exfiltration first, then install-time code, then import."""
+        return (
+            len(self.exfiltration),
+            len(self.install_time),
+            len(self.alarming),
+            len(self.at_import),
+        )
 
 
 def _package_name(root: Path, file: Path) -> str:
@@ -98,7 +110,9 @@ def scan(root: Path) -> list[Package]:
         except (OSError, UnicodeDecodeError):
             continue
         try:
-            uses = extract(str(file.relative_to(root)), source)
+            relative = str(file.relative_to(root))
+            uses = extract(relative, source)
+            pkg.flows.extend(taint(relative, source))
         except (SyntaxError, RecursionError):
             pkg.parse_errors += 1
             continue
@@ -114,9 +128,19 @@ def scan(root: Path) -> list[Package]:
 
 def report(packages: list[Package], out, verbose: bool = False) -> int:
     """Print the tree, worst first. Returns the number of alarming packages."""
+    leaking = [p for p in packages if p.exfiltration]
     flagged = [p for p in packages if p.install_time or p.alarming]
     total_files = sum(p.files for p in packages)
     print(f"{len(packages)} packages, {total_files} files", file=out)
+
+    # Secrets leaving the machine is the one finding that is never ordinary.
+    if leaking:
+        print("\nSECRETS LEAVING THE MACHINE", file=out)
+        for pkg in leaking:
+            print(f"\n  {pkg.name}", file=out)
+            for flow in pkg.exfiltration[:6]:
+                print(f"    {flow.file}:{flow.line}  {flow.source} -> {flow.sink}", file=out)
+                print(f"      {flow.expression[:80]}", file=out)
 
     if flagged:
         print("\nRUNS BEFORE YOU CALL ANYTHING", file=out)
@@ -131,7 +155,7 @@ def report(packages: list[Package], out, verbose: bool = False) -> int:
                 print(f"    install: {use.file}:{use.line} {use.capability}: {use.expression[:70]}", file=out)
             for use in pkg.alarming[:6]:
                 print(f"    import:  {use.file}:{use.line} {use.capability}: {use.expression[:70]}", file=out)
-    else:
+    if not flagged and not leaking:
         print("\nNothing runs at install time or reaches an alarming capability on import.", file=out)
 
     print("\nBY PACKAGE (import-time / call-time capability uses)", file=out)
@@ -144,4 +168,4 @@ def report(packages: list[Package], out, verbose: bool = False) -> int:
             counts = Counter(u.capability for u in pkg.at_import)
             for capability, count in sorted(counts.items()):
                 print(f"      import {capability:<22} {count}", file=out)
-    return len(flagged)
+    return len(flagged) + len(leaking)
