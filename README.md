@@ -158,8 +158,26 @@ does not cover the family.
 
 ## A finding is a fact
 
-Accuracy is the product. A name only counts when it really refers to the
-thing, so the analysis follows imports and respects scope:
+Accuracy is the product, and it is enforced rather than claimed. Every engine
+change runs over a pinned, hash-verified corpus of real packages (requests,
+Flask, Jinja2, Werkzeug, click, urllib3, packaging, attrs) and the findings
+must not move:
+
+```
+$ python scripts/corpus.py
+214 files, 3.3 MB, 166 findings, 1.4s: unchanged
+```
+
+All 166 were checked by hand and every one is true: Flask really does `eval`
+a config file, Jinja2 really does `exec` compiled templates and cache them
+with `pickle`, Werkzeug's debug console really does `exec`, attrs really does
+`eval` the `__init__` it generates. Across all 214 files there are **zero**
+taint flows, because none of these libraries pipes untrusted input into a
+sink. Loosen a rule by accident and the corpus prints the new findings as a
+diff and fails.
+
+A name only counts when it really refers to the thing, so the analysis
+follows imports and respects scope:
 
 ```python
 import subprocess as sp
@@ -199,7 +217,8 @@ Early (0.1.0), but real. The extractor resolves import aliases, `from`
 imports, submodules and shadowing; the checker supports scoped grants,
 `forbid`, expiring grants, shared bases (`extends`), baselines, inline
 suppressions and changed-lines mode; taint covers command injection (sync and
-async), SQL injection, SSTI, XSS and traversal. 98 tests.
+async), SQL injection, SSTI, XSS and traversal. 105 tests plus a pinned
+corpus of eight real packages.
 
 Run over pip's 389 files it reports 301 capability uses and **zero** taint
 flows, and every capability checked by hand was a true positive. Run over a

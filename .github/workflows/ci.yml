@@ -44,3 +44,18 @@ jobs:
           python-version: "3.12"
       - run: pip install -e .
       - run: frostpy src
+
+  # Zero false positives is the product: the pinned, hash-verified corpus
+  # must produce exactly the findings in corpus/expected.txt.
+  corpus:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: corpus/.cache
+          key: corpus-${{ hashFiles('corpus/manifest.json') }}
+      - run: python scripts/corpus.py
