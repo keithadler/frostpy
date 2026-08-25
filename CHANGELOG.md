@@ -1,0 +1,59 @@
+# Changelog
+
+All notable changes to frostpy. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
+[Semantic Versioning](https://semver.org/). Before 1.0, minor versions may
+change the policy grammar or the output schema; the changelog will say so.
+
+## [Unreleased]
+
+## [0.2.0] - 2026-08-25
+
+The supply-chain release. frostpy now answers three questions no other
+Python linter answers: when does this run, do secrets leave, and did this
+project ever agree to any of it.
+
+### Added
+
+- **Import-time analysis.** Every capability use records whether it runs on
+  import. Module level, class bodies, decorators and default arguments
+  execute when a module is imported; function and lambda bodies do not. A
+  package that opens a socket in its `__init__.py` has done it before your
+  first line runs, and no caller chose that.
+- **`frostpy deps`.** Audits an installed tree and reports what happens at
+  install time (`setup.py`), what happens on import, and what is only
+  reachable if you call it. On a 60-package environment it flags exactly one
+  thing: Django loading GDAL and `kernel32` through `ctypes` at import.
+- **Exfiltration detection.** Secrets reaching the network, the direction
+  opposite to injection and the shape of the published PyPI attacks. Only
+  bulk secrets count — `os.environ` itself, `dict(os.environ)`, `.copy()`,
+  or a read of a credential store — never one indexed key, because
+  `headers={"Authorization": os.environ["TOKEN"]}` is how every API client
+  works.
+- **Network responses are untrusted input**, which closes download-and-
+  execute, including base64-wrapped payloads.
+- **Interprocedural taint**, one hop: a tainted argument into a helper that
+  sinks it, and a helper that returns untrusted input. Only the parameter
+  that reaches the sink counts.
+- **Async sinks**: `asyncio.create_subprocess_shell`/`_exec`, anyio and trio.
+- **Shared policies** via `extends`, with cycles refused. An inherited
+  `forbid` cannot be granted away by a child.
+- **`--diff <ref>`**, judging only the lines a branch changed.
+- **Framework sinks**: SQL injection (a tainted query string, never a
+  parameterised value), SSTI, `mark_safe` XSS, `send_file` traversal.
+- **Output formats** `text|json|sarif|github`, baselines with stable
+  fingerprints, inline suppressions that must name a capability and give a
+  reason, and grants that expire.
+- **A pinned, hash-verified corpus** of eight real packages. Every engine
+  change runs against it and the findings must not move.
+- **`COMPARISON.md`**, frostpy against bandit over that corpus,
+  reproducible via `scripts/compare.py`, fair about what bandit does better.
+- **`tests/test_supply_chain.py`**, the shapes of published attacks kept as
+  inert regression fixtures, including a test that states the limit: a
+  compiled extension is invisible to source analysis.
+
+## [0.1.0] - 2026-08-25
+
+First release. Eight capability families, the frost policy dialect,
+`check`/`init`/`audit`/`capabilities`, import-alias and scope resolution so
+a finding is a fact, and taint from untrusted input to a dangerous sink.

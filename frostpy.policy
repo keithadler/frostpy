@@ -1,0 +1,8 @@
+policy "frostpy"
+-- frostpy reads source and writes a report. It reaches for nothing at
+-- runtime, so this policy grants nothing: everything is denied by default
+-- and `frostpy src` must stay clean.
+--
+-- The one real capability in the tool is reading a git diff for `--diff`.
+-- It is granted at the call site with an inline suppression instead of a
+-- line here, so the reason sits next to the code it excuses.
