@@ -1,9 +1,11 @@
 """The command line: check, init, audit, capabilities.
 
-    frostpy src                 check src against the nearest frostpy.policy
-    frostpy init src            write a policy granting what the code does today
-    frostpy audit path          no policy: report what this code reaches for
-    frostpy capabilities        the taxonomy
+    frostpy src                       check src against the nearest frostpy.policy
+    frostpy src --format sarif        for code scanning
+    frostpy src --baseline b.txt      report only what is new
+    frostpy init src                  write a policy granting what the code does
+    frostpy audit path                no policy: what does this code reach for?
+    frostpy capabilities              the taxonomy
 """
 
 from __future__ import annotations
@@ -11,11 +13,15 @@ from __future__ import annotations
 import os
 import sys
 from collections import Counter
+from datetime import date
 from pathlib import Path
 
+from . import baseline as baseline_mod
 from .capabilities import FAMILIES, FAMILY_SUMMARY, MEMBER_CODES
 from .extract import Use, extract
 from .policy import Policy, PolicyError, parse
+from .report import Finding, emit
+from .suppress import suppressed, suppressions
 from .taint import Flow, taint
 
 SKIP_DIRS = {".git", ".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache", "build", "dist", ".tox"}
@@ -35,17 +41,12 @@ def discover(paths: list[str]) -> list[Path]:
     return sorted(set(out))
 
 
-def analyze(paths: list[str]) -> tuple[list[Use], list[str]]:
-    """(uses, errors). A file that does not parse is an error, never silence."""
-    uses, errors, _ = analyze_all(paths)
-    return uses, errors
-
-
-def analyze_all(paths: list[str]) -> tuple[list[Use], list[str], list[Flow]]:
-    """(uses, errors, taint flows) in one pass over the files."""
+def analyze_all(paths: list[str]) -> tuple[list[Use], list[str], list[Flow], dict[str, dict]]:
+    """(uses, errors, flows, suppression marks by file) in one pass."""
     uses: list[Use] = []
     errors: list[str] = []
     flows: list[Flow] = []
+    marks: dict[str, dict] = {}
     for file in discover(paths):
         try:
             source = file.read_text(encoding="utf-8")
@@ -55,15 +56,20 @@ def analyze_all(paths: list[str]) -> tuple[list[Use], list[str], list[Flow]]:
         try:
             uses.extend(extract(str(file), source))
             flows.extend(taint(str(file), source))
+            marks[str(file)] = suppressions(source)
         except SyntaxError as e:
             errors.append(f"{file}:{e.lineno}: syntax error: {e.msg}")
         except RecursionError:  # pragma: no cover - pathological file
             errors.append(f"{file}: too deeply nested to analyze")
-    return uses, errors, flows
+    return uses, errors, flows, marks
+
+
+def analyze(paths: list[str]) -> tuple[list[Use], list[str]]:
+    uses, errors, _, _ = analyze_all(paths)
+    return uses, errors
 
 
 def find_policy(start: Path) -> Path | None:
-    """Nearest frostpy.policy at or above `start`."""
     here = start.resolve()
     for directory in [here, *here.parents]:
         candidate = directory / "frostpy.policy"
@@ -72,7 +78,44 @@ def find_policy(start: Path) -> Path | None:
     return None
 
 
-def run_check(paths: list[str], out, err) -> int:
+def _findings(
+    uses: list[Use], flows: list[Flow], policy: Policy, marks: dict[str, dict], today: date
+) -> list[Finding]:
+    """Denials and taint flows, minus anything explained by a suppression."""
+    out: list[Finding] = []
+    for use in sorted(uses, key=lambda u: (u.file, u.line, u.column)):
+        allowed, rule = policy.verdict(use.capability, use.file, today)
+        if allowed or suppressed(marks.get(use.file, {}), use.line, use.capability):
+            continue
+        if rule is not None and rule.forbid:
+            reason = f'denied by "forbid {rule.capability}" (line {rule.line})'
+            if rule.note:
+                reason += f": {rule.note}"
+        elif rule is not None and rule.expired(today):
+            reason = f"denied: grant on line {rule.line} expired {rule.until}"
+        else:
+            reason = "denied by default (no rule grants it)"
+        out.append(
+            Finding("denied", use.capability, use.file, use.line, use.column, f"{use.capability} {reason}", use.expression)
+        )
+    for flow in sorted(flows, key=lambda f: (f.file, f.line, f.column)):
+        if suppressed(marks.get(flow.file, {}), flow.line, "taint"):
+            continue
+        out.append(
+            Finding(
+                "taint",
+                "taint",
+                flow.file,
+                flow.line,
+                flow.column,
+                f"untrusted input reaches a dangerous sink: {flow.source} -> {flow.sink}",
+                flow.expression,
+            )
+        )
+    return out
+
+
+def run_check(paths: list[str], out, err, fmt: str, baseline: str | None, update: bool, today: date) -> int:
     policy_path = find_policy(Path(paths[0] if paths else "."))
     if policy_path is None:
         print("frostpy: no frostpy.policy found; denying everything", file=err)
@@ -83,27 +126,29 @@ def run_check(paths: list[str], out, err) -> int:
         except PolicyError as e:
             print(f"frostpy: {policy_path}: {e}", file=err)
             return 2
-    uses, errors = analyze(paths)
+    uses, errors, flows, marks = analyze_all(paths)
     for message in errors:
         print(f"frostpy: {message}", file=err)
-    denied = 0
-    for use in sorted(uses, key=lambda u: (u.file, u.line, u.column)):
-        allowed, rule = policy.verdict(use.capability, use.file)
-        if allowed:
-            continue
-        denied += 1
-        if rule is not None and rule.forbid:
-            reason = f'denied by "forbid {rule.capability}" (line {rule.line})'
-            if rule.note:
-                reason += f": {rule.note}"
+    for rule, days in policy.expiring(today):
+        if days < 0:
+            print(f'frostpy: policy line {rule.line}: "{rule.capability}" expired {rule.until}', file=err)
         else:
-            reason = "denied by default (no rule grants it)"
-        print(f"{use.file}:{use.line}:{use.column}: {use.capability} {reason}: {use.expression}", file=out)
-    files = len(discover(paths))
-    print(f"\n{files} files, {denied} denied", file=out)
+            print(f'frostpy: policy line {rule.line}: "{rule.capability}" expires in {days} days', file=err)
+
+    findings = _findings(uses, flows, policy, marks, today)
+    if update and baseline:
+        baseline_mod.write(Path(baseline), findings)
+        print(f"frostpy: wrote {len(findings)} findings to {baseline}", file=err)
+        return 0
+    silenced = 0
+    if baseline:
+        findings, silenced = baseline_mod.apply(findings, baseline_mod.read(Path(baseline)))
+    emit(fmt, findings, len(discover(paths)), out)
+    if silenced and fmt == "text":
+        print(f"({silenced} accepted by the baseline)", file=out)
     if errors:
         return 2
-    return 1 if denied else 0
+    return 1 if findings else 0
 
 
 def run_init(paths: list[str], out, err) -> int:
@@ -120,17 +165,15 @@ def run_init(paths: list[str], out, err) -> int:
         if len(where) > 1:
             note += f" and {len(where) - 1} more"
         lines.append(f"may use {capability:<24} -- {note}")
-    text = "\n".join(lines) + "\n"
-    print(text, file=out, end="")
+    print("\n".join(lines) + "\n", file=out, end="")
     return 0
 
 
 def run_audit(paths: list[str], out, err) -> int:
-    uses, errors, flows = analyze_all(paths)
+    uses, errors, flows, _ = analyze_all(paths)
     for message in errors:
         print(f"frostpy: {message}", file=err)
     files = len(discover(paths))
-    # Alarming things first: a flow is a vulnerability, a capability is a fact.
     if flows:
         print("UNTRUSTED INPUT REACHING A DANGEROUS SINK", file=out)
         for f in flows:
@@ -157,10 +200,17 @@ def run_capabilities(out) -> int:
 
 USAGE = """frostpy - a deny-by-default capability linter for Python
 
-  frostpy <paths...>        check against the nearest frostpy.policy
-  frostpy init <paths...>   print a policy granting what the code does today
-  frostpy audit <paths...>  no policy: report what the code reaches for
-  frostpy capabilities      print the taxonomy
+  frostpy <paths...>            check against the nearest frostpy.policy
+  frostpy init <paths...>       print a policy granting what the code does today
+  frostpy audit <paths...>      no policy: report what the code reaches for
+  frostpy capabilities          print the taxonomy
+
+  --format text|json|sarif|github   output format (default text)
+  --baseline <file>                 report only findings not in the baseline
+  --update-baseline                 rewrite the baseline from today's findings
+  --today YYYY-MM-DD                evaluate expiring grants as of this date
+
+exit: 0 clean, 1 findings, 2 error
 """
 
 
@@ -171,14 +221,51 @@ def main(argv: list[str] | None = None, out=None, err=None) -> int:
     if not argv or argv[0] in {"-h", "--help"}:
         print(USAGE, file=out, end="")
         return 0
-    command, rest = argv[0], argv[1:]
+
+    fmt = "text"
+    baseline: str | None = None
+    update = False
+    today = date.today()
+    positional: list[str] = []
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--format":
+            i += 1
+            fmt = argv[i] if i < len(argv) else "text"
+            if fmt not in {"text", "json", "sarif", "github"}:
+                print(f"frostpy: unknown format {fmt!r}", file=err)
+                return 2
+        elif arg == "--baseline":
+            i += 1
+            baseline = argv[i] if i < len(argv) else None
+        elif arg == "--update-baseline":
+            update = True
+        elif arg == "--today":
+            i += 1
+            try:
+                today = date.fromisoformat(argv[i])
+            except (ValueError, IndexError):
+                print("frostpy: --today needs a YYYY-MM-DD date", file=err)
+                return 2
+        elif arg.startswith("--"):
+            print(f"frostpy: unknown option {arg}", file=err)
+            return 2
+        else:
+            positional.append(arg)
+        i += 1
+
+    if not positional:
+        print(USAGE, file=out, end="")
+        return 0
+    command, rest = positional[0], positional[1:]
     if command == "capabilities":
         return run_capabilities(out)
     if command == "init":
         return run_init(rest or ["."], out, err)
     if command == "audit":
         return run_audit(rest or ["."], out, err)
-    return run_check(argv, out, err)
+    return run_check(positional, out, err, fmt, baseline, update, today)
 
 
 if __name__ == "__main__":  # pragma: no cover

@@ -1,0 +1,7 @@
+- id: frostpy
+  name: frostpy
+  description: Deny-by-default capability linter for Python
+  entry: frostpy
+  language: python
+  types: [python]
+  pass_filenames: true
