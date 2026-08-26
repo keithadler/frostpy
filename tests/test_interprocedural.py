@@ -39,7 +39,9 @@ class TestHelperReachesSink:
         assert flows(src) == ["sys.argv->os.system (via run())"]
 
     def test_a_tainted_argument_in_a_safe_position_is_not_a_flow(self):
-        src = "import os, sys\ndef run(label, c):\n    os.system(c)\ndef main():\n    run(sys.argv[1], 'ls')\n"
+        src = (
+            "import os, sys\ndef run(label, c):\n    os.system(c)\ndef main():\n    run(sys.argv[1], 'ls')\n"
+        )
         assert flows(src) == []
 
     def test_helper_with_eval(self):

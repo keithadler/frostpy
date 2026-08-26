@@ -26,6 +26,9 @@ dependencies = []
 Homepage = "https://github.com/keithadler/frostpy"
 Issues = "https://github.com/keithadler/frostpy/issues"
 
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6"]
+
 [project.scripts]
 frostpy = "frostpy.cli:main"
 
@@ -41,3 +44,27 @@ pythonpath = ["src"]
 
 [tool.ruff]
 line-length = 110
+target-version = "py310"
+
+[tool.ruff.lint]
+# Chosen deliberately rather than inherited. The point of the set is to catch
+# real mistakes without arguing about style the formatter already settles.
+select = ["E", "W", "F", "I", "UP", "B", "C4", "SIM", "RUF"]
+ignore = [
+  # A scanner reads other people's files and must survive anything in them,
+  # so a broad `except` around a parse or a download is the correct shape.
+  "BLE001",
+  # Set literals as class attributes are fine in tests.
+  "RUF012",
+  # Nesting `if isinstance(node, ast.X):` and then the condition is how a tree
+  # walker reads. Flattening the ones that remain would make long `and` chains
+  # with a walrus in the middle, which is worse, not better.
+  "SIM102",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests spell out the code under test; long strings and imports inside a test
+# body are deliberate.
+"tests/*" = ["E501"]
+# Scripts import from src after a sys.path insert, which must come first.
+"scripts/*" = ["E402"]

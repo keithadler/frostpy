@@ -78,16 +78,16 @@ class TestSuppressions:
 
 class TestExpiringGrants:
     def test_grant_holds_before_the_date(self, project):
-        d = project("import os\nos.system('ls')\n", 'may use shell commands until 2026-12-01\n')
+        d = project("import os\nos.system('ls')\n", "may use shell commands until 2026-12-01\n")
         assert main([str(d), "--today", "2026-08-25"]) == 0
 
     def test_grant_stops_after_the_date(self, project, capsys):
-        d = project("import os\nos.system('ls')\n", 'may use shell commands until 2026-12-01\n')
+        d = project("import os\nos.system('ls')\n", "may use shell commands until 2026-12-01\n")
         assert main([str(d), "--today", "2026-12-02"]) == 1
         assert "expired" in capsys.readouterr().out
 
     def test_warns_before_expiry(self, project, capsys):
-        d = project("import os\nos.system('ls')\n", 'may use shell commands until 2026-09-01\n')
+        d = project("import os\nos.system('ls')\n", "may use shell commands until 2026-09-01\n")
         main([str(d), "--today", "2026-08-25"])
         assert "expires in 7 days" in capsys.readouterr().err
 

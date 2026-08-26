@@ -1,0 +1,41 @@
+# frostpy
+
+> A deny-by-default capability linter for Python. A one-screen policy says what the code may do (run a subprocess, reach the network, unpickle, load a C library, read the environment); the check fails on anything else, naming the file, line, expression and policy line. It also separates capability from vulnerability (taint analysis), and import-time from call-time, which is what makes an audit of an installed dependency tree meaningful.
+
+## Start here
+
+- [README](README.md): value proposition, two-minute setup, the policy grammar, every capability code.
+- [COMPARISON](COMPARISON.md): frostpy and bandit over the same pinned corpus, reproducible, and fair about what bandit does better.
+- [ARCHITECTURE](ARCHITECTURE.md): the pipeline, the two load-bearing distinctions, the invariants.
+- [CONTRIBUTING](CONTRIBUTING.md): the zero-false-positive rule and how the corpus enforces it.
+- [AGENTS](AGENTS.md): instructions for AI agents changing this repository.
+- [SECURITY](SECURITY.md): what a green run promises, what it does not, how to report a bypass.
+
+## Commands
+
+After `pip install frostpy`:
+
+- `frostpy init src`: write a starter policy from what the code does today.
+- `frostpy src`: check; exit 1 on a denial or a taint flow.
+- `frostpy src --diff origin/main`: judge only the lines this branch changed.
+- `frostpy audit path`: no policy - what does this code reach for, and does untrusted input get anywhere dangerous?
+- `frostpy deps`: what does an installed tree do at install time and on import?
+- `frostpy explain pickle`: what a capability means and how to grant it.
+
+## Policy grammar
+
+```
+policy "<name>"
+extends "<path>"
+may use <capability> [in "<glob>"] [until YYYY-MM-DD]   -- hint
+forbid <capability> [in "<glob>"]
+```
+
+## The two distinctions that matter
+
+- **Capability is not vulnerability.** `subprocess.run(["ls"])` is a capability; `subprocess.run(user_input, shell=True)` is a vulnerability. Reporting them identically is how alert fatigue starts.
+- **Import-time is not call-time.** A package that opens a socket in its `__init__.py` has already done it by the time your first line runs. `frostpy deps` is built on this distinction.
+
+## Known limits, deliberately
+
+Runtime-constructed names (`getattr(__import__("o" + "s"), "sys" + "tem")`) are not resolved, and compiled extensions are invisible. Both are asserted in `tests/test_supply_chain.py` so the floor cannot quietly move.

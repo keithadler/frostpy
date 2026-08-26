@@ -18,8 +18,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from frostpy.extract import extract  # noqa: E402
-from frostpy.taint import taint  # noqa: E402
+from frostpy.extract import extract
+from frostpy.taint import taint
 
 PACKAGES = ["requests", "jinja2", "click", "flask", "werkzeug", "urllib3", "packaging", "attr"]
 

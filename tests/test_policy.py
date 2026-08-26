@@ -39,7 +39,7 @@ class TestVerdict:
         assert not allowed
 
     def test_forbid_beats_grant(self):
-        p = parse('may use the network\nforbid shell commands')
+        p = parse("may use the network\nforbid shell commands")
         assert p.verdict("process.system", "a.py")[0] is False
 
     def test_scope_limits_the_grant(self):
@@ -65,7 +65,7 @@ class TestCli:
         assert main([str(d)]) == 0
 
     def test_forbid_names_the_rule(self, tmp_path, capsys):
-        d = self._write(tmp_path, "import pickle\npickle.loads(b)\n", 'forbid pickle  -- untrusted input\n')
+        d = self._write(tmp_path, "import pickle\npickle.loads(b)\n", "forbid pickle  -- untrusted input\n")
         assert main([str(d)]) == 1
         out = capsys.readouterr().out
         assert 'denied by "forbid deserialize.pickle"' in out

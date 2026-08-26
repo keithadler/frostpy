@@ -85,13 +85,7 @@ class TestNoFalsePositives:
         assert flows(src) == []
 
     def test_separate_function_scopes_do_not_leak(self):
-        src = (
-            "import sys, os\n"
-            "def a():\n"
-            "    c = sys.argv[1]\n"
-            "def b():\n"
-            "    os.system(c)\n"
-        )
+        src = "import sys, os\ndef a():\n    c = sys.argv[1]\ndef b():\n    os.system(c)\n"
         assert flows(src) == []
 
 

@@ -89,3 +89,63 @@ class TestExpected:
                 continue
             found = [word for word in line.split() if word in codes]
             assert found, f"no known capability in: {line[:90]}"
+
+
+#: Spelled as an escape so this file does not trip its own check below.
+EM_DASH = "\u2014"
+
+
+class TestDocsAndProjectFiles:
+    """A first-class open source project keeps its promises discoverable, and
+    keeps generated docs from drifting away from the code."""
+
+    ROOT = Path(__file__).resolve().parent.parent
+
+    def test_generated_capability_docs_match_the_code(self):
+        import subprocess
+        import sys
+
+        result = subprocess.run(
+            [sys.executable, str(self.ROOT / "scripts" / "gen_docs.py"), "--check"],
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, result.stderr
+
+    def test_the_project_files_exist(self):
+        for name in (
+            "README.md",
+            "LICENSE",
+            "CHANGELOG.md",
+            "CONTRIBUTING.md",
+            "CODE_OF_CONDUCT.md",
+            "SECURITY.md",
+            "ARCHITECTURE.md",
+            "AGENTS.md",
+            "COMPARISON.md",
+            "llms.txt",
+            "action.yml",
+            "frostpy.policy",
+        ):
+            assert (self.ROOT / name).is_file(), name
+
+    def test_no_em_dashes_anywhere(self):
+        """A house convention, and easy to break by accident. Checked over
+        every markdown file and every source file, not a hand-kept list.
+        """
+        offenders = []
+        candidates = [
+            *self.ROOT.glob("*.md"),
+            *(self.ROOT / "src").rglob("*.py"),
+            *(self.ROOT / "tests").rglob("*.py"),
+            *(self.ROOT / "scripts").rglob("*.py"),
+        ]
+        for path in candidates:
+            if EM_DASH in path.read_text(encoding="utf-8"):
+                offenders.append(path.relative_to(self.ROOT).as_posix())
+        assert not offenders, f"em dash in: {offenders}"
+
+    def test_issue_templates_are_present(self):
+        templates = self.ROOT / ".github" / "ISSUE_TEMPLATE"
+        names = {p.name for p in templates.iterdir()}
+        assert {"bug.yml", "false-positive.yml", "missed-use.yml", "config.yml"} <= names

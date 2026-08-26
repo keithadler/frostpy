@@ -59,3 +59,34 @@ jobs:
           path: corpus/.cache
           key: corpus-${{ hashFiles('corpus/manifest.json') }}
       - run: python scripts/corpus.py
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install ruff
+      - run: ruff check .
+      - run: ruff format --check .
+
+  # docs/CAPABILITIES.md is generated; it must match the taxonomy in the code.
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python scripts/gen_docs.py --check
+
+  # The composite action, as a consumer would use it.
+  action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./
+        with:
+          paths: src
+          fail-on-findings: "true"

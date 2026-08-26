@@ -31,7 +31,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from frostpy.deps import scan  # noqa: E402
+from frostpy.deps import scan
 
 WORK = ROOT / "corpus" / ".hunt"
 UA = {"User-Agent": "frostpy-research/0.4 (+static analysis, no execution)"}
@@ -43,7 +43,7 @@ def recent_packages(limit: int) -> list[str]:
     for feed in ("https://pypi.org/rss/packages.xml", "https://pypi.org/rss/updates.xml"):
         try:
             request = urllib.request.Request(feed, headers=UA)
-            with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310 - pinned https
+            with urllib.request.urlopen(request, timeout=30) as response:
                 body = response.read().decode("utf-8", "replace")
         except Exception as e:  # pragma: no cover - network
             print(f"  (feed {feed} failed: {e})", file=sys.stderr)
@@ -54,14 +54,18 @@ def recent_packages(limit: int) -> list[str]:
     return names[:limit]
 
 
-def top_packages(limit: int) -> list[str]:
-    """The most-downloaded packages on PyPI, from the public download stats."""
+def top_packages(limit: int, skip: int = 0) -> list[str]:
+    """The most-downloaded packages on PyPI, from the public download stats.
+
+    `skip` walks further down the ranking, so a later sweep can pick up where
+    an earlier one stopped instead of re-checking the same names.
+    """
     url = "https://hugovk.github.io/top-pypi-packages/top-pypi-packages.min.json"
     request = urllib.request.Request(url, headers=UA)
-    with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310 - pinned https
+    with urllib.request.urlopen(request, timeout=60) as response:
         data = json.load(response)
     rows = data.get("rows") or data.get("data") or []
-    return [row["project"] for row in rows[:limit]]
+    return [row["project"] for row in rows[skip : skip + limit]]
 
 
 def download(name: str, prefer: str = "sdist") -> Path | None:
@@ -71,7 +75,7 @@ def download(name: str, prefer: str = "sdist") -> Path | None:
         return target
     try:
         request = urllib.request.Request(f"https://pypi.org/pypi/{name}/json", headers=UA)
-        with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310
+        with urllib.request.urlopen(request, timeout=30) as response:
             meta = json.load(response)
     except Exception:
         return None
@@ -87,7 +91,7 @@ def download(name: str, prefer: str = "sdist") -> Path | None:
         return None
     try:
         request = urllib.request.Request(chosen["url"], headers=UA)
-        with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310
+        with urllib.request.urlopen(request, timeout=60) as response:
             blob = response.read()
     except Exception:
         return None
@@ -114,11 +118,12 @@ def main() -> int:
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     top = "--top" in sys.argv
     limit = int(args[0]) if args else 200
+    skip = int(args[1]) if len(args) > 1 else 0
     WORK.mkdir(parents=True, exist_ok=True)
     if top:
-        names = top_packages(limit)
+        names = top_packages(limit, skip)
         prefer = "bdist_wheel"  # what actually gets installed and imported
-        print(f"top {len(names)} most-downloaded packages", file=sys.stderr)
+        print(f"most-downloaded packages {skip + 1}-{skip + len(names)}", file=sys.stderr)
     else:
         names = recent_packages(limit)
         prefer = "sdist"

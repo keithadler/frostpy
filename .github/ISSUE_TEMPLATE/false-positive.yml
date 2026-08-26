@@ -1,0 +1,34 @@
+name: False positive
+description: frostpy reported a capability use or a taint flow that is not one. This is the highest-priority bug the project has.
+labels: [false-positive]
+body:
+  - type: markdown
+    attributes:
+      value: Zero false positives is the product. Thank you for reporting one.
+  - type: textarea
+    id: code
+    attributes:
+      label: The smallest code that reproduces it
+      description: A file, or a few lines, that frostpy flags and should not.
+      render: python
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: What frostpy printed
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: frostpy version
+      placeholder: output of `frostpy --version`
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why it is not a use of that capability
+      description: Optional, but it speeds things up.

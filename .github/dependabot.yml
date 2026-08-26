@@ -1,0 +1,16 @@
+version: 2
+updates:
+  # frostpy has no runtime dependencies on purpose, so this only ever sees
+  # the dev tooling (pytest, ruff) and the Actions used by CI.
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      dev-dependencies:
+        dependency-type: development
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

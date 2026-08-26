@@ -57,9 +57,26 @@ SOURCE_METHODS: dict[str, str] = {
 REQUEST_NAMES: frozenset[str] = frozenset({"request", "req"})
 REQUEST_ATTRS: frozenset[str] = frozenset(
     {
-        "args", "form", "values", "json", "data", "files", "cookies", "headers",
-        "query_params", "path_params", "GET", "POST", "body", "content", "text",
-        "get_json", "stream", "url", "full_path", "query_string",
+        "args",
+        "form",
+        "values",
+        "json",
+        "data",
+        "files",
+        "cookies",
+        "headers",
+        "query_params",
+        "path_params",
+        "GET",
+        "POST",
+        "body",
+        "content",
+        "text",
+        "get_json",
+        "stream",
+        "url",
+        "full_path",
+        "query_string",
     }
 )
 
@@ -67,12 +84,46 @@ REQUEST_ATTRS: frozenset[str] = frozenset(
 #: as the string methods: a payload is usually base64 on the wire, and
 #: decoding it does not make it trustworthy.
 PRESERVING_CALLS: frozenset[str] = frozenset(
-    {"str", "bytes", "repr", "format", "join", "strip", "lstrip", "rstrip",
-     "lower", "upper", "replace", "split", "rsplit", "splitlines", "decode",
-     "encode", "loads", "unquote", "unquote_plus", "get", "pop", "read",
-     "readline", "readlines", "title", "capitalize", "strip_tags", "first",
-     "json", "text", "b64decode", "b32decode", "b16decode", "a85decode",
-     "b85decode", "unhexlify", "decompress", "decodebytes"}
+    {
+        "str",
+        "bytes",
+        "repr",
+        "format",
+        "join",
+        "strip",
+        "lstrip",
+        "rstrip",
+        "lower",
+        "upper",
+        "replace",
+        "split",
+        "rsplit",
+        "splitlines",
+        "decode",
+        "encode",
+        "loads",
+        "unquote",
+        "unquote_plus",
+        "get",
+        "pop",
+        "read",
+        "readline",
+        "readlines",
+        "title",
+        "capitalize",
+        "strip_tags",
+        "first",
+        "json",
+        "text",
+        "b64decode",
+        "b32decode",
+        "b16decode",
+        "a85decode",
+        "b85decode",
+        "unhexlify",
+        "decompress",
+        "decodebytes",
+    }
 )
 
 #: Fetching from the network returns somebody else's bytes. Treating a response
@@ -151,6 +202,12 @@ EGRESS: dict[str, frozenset[str]] = {
 #: Socket and session methods that send. Matched on the method name, since the
 #: receiver is usually a local socket or client object.
 EGRESS_METHODS: frozenset[str] = frozenset({"send", "sendall", "sendto", "post", "put"})
+
+#: Methods that hand the whole of a secret collection onward: os.environ.copy(),
+#: .items(), str(...).encode(), json.dumps(...) and so on.
+BULK_PRESERVING: frozenset[str] = frozenset(
+    {"copy", "items", "keys", "values", "read", "dumps", "encode", "decode", "join"}
+)
 
 #: Async process spawners. `create_subprocess_shell` runs through a shell, so a
 #: tainted command is injection with no keyword to check.
@@ -248,7 +305,7 @@ class TaintAnalyzer(ast.NodeVisitor):
                         if found := self.bulk_secret(arg):
                             return found
             if isinstance(func, ast.Attribute):
-                if func.attr in {"copy", "items", "keys", "values", "read", "dumps", "encode", "decode", "join"}:
+                if func.attr in BULK_PRESERVING:
                     if found := self.bulk_secret(func.value):
                         return found
                     for arg in node.args:
@@ -271,7 +328,7 @@ class TaintAnalyzer(ast.NodeVisitor):
         return None
 
     def _fetch_label(self, func: ast.Attribute, attr: str) -> str | None:
-        """"server response" if `func` is a network fetch, else None."""
+        """ "server response" if `func` is a network fetch, else None."""
         dotted = _dotted(func)
         if not dotted:
             return None
@@ -436,9 +493,8 @@ class TaintAnalyzer(ast.NodeVisitor):
 
     def visit_AugAssign(self, node: ast.AugAssign) -> None:
         self.generic_visit(node)
-        if isinstance(node.target, ast.Name):
-            if source := self.taint_of(node.value):
-                self.tainted[node.target.id] = source
+        if isinstance(node.target, ast.Name) and (source := self.taint_of(node.value)):
+            self.tainted[node.target.id] = source
 
     # -- branches merge, they do not overwrite ----------------------------
     # Straight-line reassignment clears taint, which is deliberate: `c = x;
@@ -566,10 +622,9 @@ class TaintAnalyzer(ast.NodeVisitor):
             # cursor.execute(f"... {tainted} ..."): SQL injection. Only the query
             # itself counts; a tainted value in the params tuple is the safe,
             # parameterised form and must never be reported.
-            if attr in SQL_METHODS and node.args:
-                if source := self.taint_of(node.args[0]):
-                    self._report(source, f"sql {attr} (injection)", node)
-                    return
+            if attr in SQL_METHODS and node.args and (source := self.taint_of(node.args[0])):
+                self._report(source, f"sql {attr} (injection)", node)
+                return
             dotted = _dotted(func)
             if not dotted:
                 return
@@ -695,7 +750,11 @@ def _method_owner(tree: ast.AST) -> dict[ast.AST, ast.ClassDef]:
 
 
 def _tainted_attributes(
-    cls: ast.ClassDef, file: str, source: str, modules: dict[str, str], from_imports: dict[str, tuple[str, str]]
+    cls: ast.ClassDef,
+    file: str,
+    source: str,
+    modules: dict[str, str],
+    from_imports: dict[str, tuple[str, str]],
 ) -> dict[str, str]:
     """Instance attributes ever assigned an untrusted value, anywhere in the class.
 

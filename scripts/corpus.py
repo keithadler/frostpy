@@ -26,8 +26,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from frostpy.extract import extract  # noqa: E402
-from frostpy.taint import taint  # noqa: E402
+from frostpy.extract import extract
+from frostpy.taint import taint
 
 CORPUS = ROOT / "corpus"
 CACHE = CORPUS / ".cache"
@@ -48,7 +48,7 @@ def fetch(pkg: dict) -> Path:
     CACHE.mkdir(parents=True, exist_ok=True)
     url = pkg["url"]
     sys.stderr.write(f"fetching {name} {version}\n")
-    with urllib.request.urlopen(url, timeout=60) as response:  # noqa: S310 - pinned https URL
+    with urllib.request.urlopen(url, timeout=60) as response:
         blob = response.read()
     digest = sha256(blob)
     if digest != pkg["sha256"]:
@@ -103,7 +103,10 @@ def main() -> int:
                     )
                 for flow in taint(str(relative), source):
                     expression = " ".join(flow.expression.split())[:80]
-                    lines.append(f"{label}/{relative}:{flow.line}:{flow.column} TAINT {flow.source}->{flow.sink} {expression}")
+                    lines.append(
+                        f"{label}/{relative}:{flow.line}:{flow.column}"
+                        f" TAINT {flow.source}->{flow.sink} {expression}"
+                    )
             except SyntaxError as e:
                 # Real packages ship Python 2 files and templates; record it so
                 # a change in what parses is visible rather than silent.

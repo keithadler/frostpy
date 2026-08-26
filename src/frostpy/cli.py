@@ -1,11 +1,11 @@
 """The command line: check, init, audit, capabilities.
 
-    frostpy src                       check src against the nearest frostpy.policy
-    frostpy src --format sarif        for code scanning
-    frostpy src --baseline b.txt      report only what is new
-    frostpy init src                  write a policy granting what the code does
-    frostpy audit path                no policy: what does this code reach for?
-    frostpy capabilities              the taxonomy
+frostpy src                       check src against the nearest frostpy.policy
+frostpy src --format sarif        for code scanning
+frostpy src --baseline b.txt      report only what is new
+frostpy init src                  write a policy granting what the code does
+frostpy audit path                no policy: what does this code reach for?
+frostpy capabilities              the taxonomy
 """
 
 from __future__ import annotations
@@ -119,7 +119,15 @@ def _findings(
         else:
             reason = "denied by default (no rule grants it)"
         out.append(
-            Finding("denied", use.capability, use.file, use.line, use.column, f"{use.capability} {reason}", use.expression)
+            Finding(
+                "denied",
+                use.capability,
+                use.file,
+                use.line,
+                use.column,
+                f"{use.capability} {reason}",
+                use.expression,
+            )
         )
     for flow in sorted(flows, key=lambda f: (f.file, f.line, f.column)):
         if suppressed(marks.get(flow.file, {}), flow.line, "taint"):

@@ -1,0 +1,31 @@
+name: Missed capability
+description: Code reaches for something and frostpy stayed quiet.
+labels: [missed-use]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before filing: obfuscated access is the documented floor, not a bug.
+        `getattr(__import__("o" + "s"), "sys" + "tem")` is deliberately not
+        resolved. An ordinary, unobfuscated spelling that is missed *is* a bug
+        and is welcome here.
+  - type: textarea
+    id: code
+    attributes:
+      label: The code frostpy should have flagged
+      render: python
+    validations:
+      required: true
+  - type: input
+    id: capability
+    attributes:
+      label: Which capability it should have reported
+      placeholder: e.g. process.subprocess, deserialize.pickle
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: frostpy version, Python version, OS
+    validations:
+      required: true
