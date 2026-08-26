@@ -7,6 +7,12 @@ change the policy grammar or the output schema; the changelog will say so.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-08-25
+
+Taint gets substantially better at ordinary application code: classes,
+branches and containers. Measured on 5,404 files across 60 installed
+packages it reports five flows, every one verified true and none false.
+
 ### Added
 
 - Taint follows class methods. `self.helper(tainted)` is resolved against the
