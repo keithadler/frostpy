@@ -174,6 +174,8 @@ class TaintAnalyzer(ast.NodeVisitor):
         self_sinks: dict[str, dict[int, str]] | None = None,
         self_returns: dict[str, str] | None = None,
         self_attrs: dict[str, str] | None = None,
+        imported_sinks: dict[str, dict[int, str]] | None = None,
+        imported_returns: dict[str, str] | None = None,
     ):
         self.file = file
         self.source = source
@@ -191,6 +193,10 @@ class TaintAnalyzer(ast.NodeVisitor):
         self.self_sinks = self_sinks or {}
         self.self_returns = self_returns or {}
         self.self_attrs = self_attrs or {}
+        # Helpers imported from elsewhere in the same project, summarised by a
+        # first pass over every file. `from .util import run` then `run(x)`.
+        self.imported_sinks = imported_sinks or {}
+        self.imported_returns = imported_returns or {}
 
     # -- helpers ---------------------------------------------------------
     def _expr(self, node: ast.AST) -> str:
@@ -361,6 +367,8 @@ class TaintAnalyzer(ast.NodeVisitor):
             # A local helper that returns untrusted input taints its caller.
             if func.id in self.tainted_returns:
                 return self.tainted_returns[func.id]
+            if func.id in self.imported_returns:
+                return self.imported_returns[func.id]
             # open(tainted_path) yields a handle whose contents are untrusted:
             # the attacker chose the file, so what comes out of it is theirs.
             if func.id == "open":
@@ -531,6 +539,11 @@ class TaintAnalyzer(ast.NodeVisitor):
             elif name in FRAMEWORK_SINKS and name in self.from_imports:
                 if source := self.taint_of(node.args[0] if node.args else None):
                     self._report(source, FRAMEWORK_SINKS[name], node)
+            elif name in self.imported_sinks:
+                for index, argument in enumerate(node.args):
+                    sink = self.imported_sinks[name].get(index)
+                    if sink and (source := self.taint_of(argument)):
+                        self._report(source, f"{sink} (via {name}())", node)
             elif name in self.sink_params:
                 # run(tainted) where run() passes its parameter to a sink.
                 for index, arg in enumerate(node.args):
@@ -736,8 +749,18 @@ def _returns_taint(
     return None
 
 
-def taint(file: str, source: str) -> list[Flow]:
-    """Untrusted-input-to-sink flows in one file."""
+def taint(
+    file: str,
+    source: str,
+    imported_sinks: dict[str, dict[int, str]] | None = None,
+    imported_returns: dict[str, str] | None = None,
+) -> list[Flow]:
+    """Untrusted-input-to-sink flows in one file.
+
+    `imported_sinks` and `imported_returns` carry summaries of helpers defined
+    in other files of the same project, resolved by `frostpy.project`. Without
+    them the analysis is per-file, which is the default for a single path.
+    """
     tree = ast.parse(source, filename=file)
     # reuse the extractor's import resolution
     from .extract import Extractor
@@ -793,6 +816,8 @@ def taint(file: str, source: str) -> list[Flow]:
             self_sinks,
             self_returns,
             self_attrs,
+            imported_sinks,
+            imported_returns,
         )
         for child in scope.body if hasattr(scope, "body") else []:  # type: ignore[attr-defined]
             # do not descend into nested functions here; they get their own scope

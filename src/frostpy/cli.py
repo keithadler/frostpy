@@ -48,7 +48,8 @@ def analyze_all(paths: list[str]) -> tuple[list[Use], list[str], list[Flow], dic
     errors: list[str] = []
     flows: list[Flow] = []
     marks: dict[str, dict] = {}
-    for file in discover(paths):
+    files = discover(paths)
+    for file in files:
         try:
             source = file.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as e:
@@ -56,13 +57,34 @@ def analyze_all(paths: list[str]) -> tuple[list[Use], list[str], list[Flow], dic
             continue
         try:
             uses.extend(extract(str(file), source))
-            flows.extend(taint(str(file), source))
             marks[str(file)] = suppressions(source)
         except SyntaxError as e:
             errors.append(f"{file}:{e.lineno}: syntax error: {e.msg}")
         except RecursionError:  # pragma: no cover - pathological file
             errors.append(f"{file}: too deeply nested to analyze")
+    # Taint runs over the whole set at once, so a helper imported from another
+    # file of the same project is followed into it.
+    flows = project_flows(files)
     return uses, errors, flows, marks
+
+
+def project_flows(files: list[Path]) -> list[Flow]:
+    """Taint across every file given, resolving imports between them."""
+    if not files:
+        return []
+    from .project import analyze
+
+    root = Path(os.path.commonpath([str(f.resolve().parent) for f in files]))
+    try:
+        return analyze(root, [f.resolve() for f in files])
+    except (ValueError, OSError):  # pragma: no cover - unrelated drives
+        out: list[Flow] = []
+        for file in files:
+            try:
+                out.extend(taint(str(file), file.read_text(encoding="utf-8")))
+            except (OSError, UnicodeDecodeError, SyntaxError, RecursionError):
+                continue
+        return out
 
 
 def analyze(paths: list[str]) -> tuple[list[Use], list[str]]:

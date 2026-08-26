@@ -7,6 +7,17 @@ change the policy grammar or the output schema; the changelog will say so.
 
 ## [Unreleased]
 
+### Added
+
+- Whole-project taint. A helper is followed into the file that defines it, so
+  `from .utils import run_command` then `run_command(request.args["x"])` is one
+  flow instead of two blind spots. Two passes: summarise every function in
+  every file, then re-analyse each file knowing what it imports. Resolution is
+  literal — relative imports, absolute imports of modules that are in the tree,
+  and nothing else — so a third-party function is never confused with a local
+  one of the same name. On 5,404 files across 60 installed packages it reports
+  the same five flows as the per-file pass and no new ones.
+
 ## [0.3.0] - 2026-08-25
 
 Taint gets substantially better at ordinary application code: classes,

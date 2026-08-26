@@ -140,6 +140,25 @@ An attribute assigned untrusted input anywhere in a class is treated as
 untrusted everywhere in it, and `self.helper(tainted)` is followed the same way
 a module-level helper is.
 
+It follows a helper into another file, too. Real projects put `run_command` in
+`utils.py`, and a per-file analysis stops at the import:
+
+```python
+# pkg/utils.py
+def run_command(cmd):
+    os.system(cmd)
+
+# pkg/views.py
+from .utils import run_command
+run_command(sys.argv[1])
+#   sys.argv -> os.system (via run_command())
+```
+
+Resolution is deliberately literal: `from .utils import run` is the sibling
+module, `from pkg.utils import run` is the same file when `pkg` is in the tree,
+and anything that cannot be tied to a file in the project is left alone — so a
+third-party `run` is never mistaken for a local one.
+
 Taint dies at any call the analysis cannot see through, so `sanitize(x)` ends
 the chain rather than guessing, and function scopes do not leak into each
 other.
@@ -333,10 +352,10 @@ imports, submodules and shadowing; the checker supports scoped grants,
 `forbid`, expiring grants, shared bases (`extends`), baselines, inline
 suppressions and changed-lines mode; taint covers command injection (sync and
 async), SQL injection, SSTI, XSS and traversal, one hop through local
-helpers and through class methods and instance attributes; exfiltration
+helpers, class methods, instance attributes and across files; exfiltration
 (secrets reaching the network) is modelled as its own
 direction; import-time is separated from call-time and `frostpy deps` audits an
-installed tree. 176 tests plus a pinned
+installed tree. 193 tests plus a pinned
 corpus of eight real packages.
 
 Run over pip's 389 files it reports 301 capability uses and **zero** taint

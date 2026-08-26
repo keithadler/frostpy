@@ -171,6 +171,9 @@ class Extractor(ast.NodeVisitor):
         self.modules: dict[str, str] = {}
         # alias -> (module, attribute), e.g. {"system": ("os", "system")}
         self.from_imports: dict[str, tuple[str, str]] = {}
+        #: (local name, relative level, module, original name) for every
+        #: from-import, including relative ones. Used for cross-file analysis.
+        self.local_imports: list[tuple[str, int, str, str]] = []
         self.scopes = _Scopes()
         # How many function bodies deep we are. Zero means this code runs when
         # the module is imported: module level, a class body, a decorator or a
@@ -215,6 +218,12 @@ class Extractor(ast.NodeVisitor):
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         module = node.module or ""
+        # Record every from-import with its relative level, so a whole-project
+        # pass can resolve `from .utils import run` to the file that defines
+        # it. This is separate from `from_imports`, which is only about
+        # recognising the standard library.
+        for alias in node.names:
+            self.local_imports.append((alias.asname or alias.name, node.level, module, alias.name))
         if node.level:  # relative import: not a stdlib capability
             self.generic_visit(node)
             return
