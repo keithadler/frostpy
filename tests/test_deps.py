@@ -215,3 +215,39 @@ class TestImportableOnly:
             {"setup.py": "import urllib.request\nurllib.request.urlopen('https://x.invalid')\n"},
         )
         assert [u.capability for p in scan(root) for u in p.dangerous_install] == ["network.urlopen"]
+
+
+class TestMainGuard:
+    """`if __name__ == "__main__":` is module level but never runs on import.
+
+    Found by scanning the top 200 packages: fonttools' `eval` sits under such
+    a guard, and reporting it as import-time behaviour would mean reporting
+    every CLI entry point on PyPI.
+    """
+
+    def test_a_main_guard_is_not_import_time(self):
+        assert when('import os\nif __name__ == "__main__":\n    os.system("ls")\n') == {
+            "process.system": False
+        }
+
+    def test_the_comparison_may_be_written_either_way(self):
+        assert when('import os\nif "__main__" == __name__:\n    os.system("ls")\n') == {
+            "process.system": False
+        }
+
+    def test_the_else_branch_does_run_on_import(self):
+        src = 'import os\nif __name__ == "__main__":\n    pass\nelse:\n    os.system("ls")\n'
+        assert when(src) == {"process.system": True}
+
+    def test_the_inverse_guard_runs_on_import(self):
+        assert when('import os\nif __name__ != "__main__":\n    os.system("ls")\n') == {
+            "process.system": True
+        }
+
+    def test_an_ordinary_module_level_if_is_still_import_time(self):
+        src = 'import os, sys\nif sys.platform == "win32":\n    os.system("ls")\n'
+        assert when(src) == {"process.system": True}
+
+    def test_nested_inside_a_main_guard_is_also_deferred(self):
+        src = 'import os\nif __name__ == "__main__":\n    if True:\n        os.system("ls")\n'
+        assert when(src) == {"process.system": False}

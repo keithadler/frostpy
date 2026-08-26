@@ -141,6 +141,18 @@ def _dotted(node: ast.AST) -> str | None:
     return ".".join(reversed(parts))
 
 
+def _is_main_guard(test: ast.AST) -> bool:
+    """`__name__ == "__main__"` in either order, and the `!=` inverse is not one."""
+    if not isinstance(test, ast.Compare) or len(test.ops) != 1:
+        return False
+    if not isinstance(test.ops[0], ast.Eq):
+        return False
+    sides = [test.left, test.comparators[0]]
+    names = {s.id for s in sides if isinstance(s, ast.Name)}
+    literals = {s.value for s in sides if isinstance(s, ast.Constant)}
+    return "__name__" in names and "__main__" in literals
+
+
 class _Scopes:
     """Names bound locally, so a shadowed builtin or module is not reported."""
 
@@ -256,6 +268,25 @@ class Extractor(ast.NodeVisitor):
 
     visit_FunctionDef = _visit_function  # type: ignore[assignment]
     visit_AsyncFunctionDef = _visit_function  # type: ignore[assignment]
+
+    def visit_If(self, node: ast.If) -> None:
+        """`if __name__ == "__main__":` never runs on import.
+
+        Its body is module level and so looks like import-time code, but it
+        only executes when the file is run as a script. Counting it as
+        import-time behaviour means reporting every CLI entry point in the
+        index; fonttools' `eval` under such a guard was exactly that.
+        """
+        if _is_main_guard(node.test):
+            self.visit(node.test)
+            self.deferred += 1
+            for statement in node.body:
+                self.visit(statement)
+            self.deferred -= 1
+            for statement in node.orelse:
+                self.visit(statement)
+            return
+        self.generic_visit(node)
 
     def visit_Lambda(self, node: ast.Lambda) -> None:
         for default in [*node.args.defaults, *[d for d in node.args.kw_defaults if d is not None]]:

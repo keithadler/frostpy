@@ -9,6 +9,12 @@ change the policy grammar or the output schema; the changelog will say so.
 
 ### Fixed
 
+- `if __name__ == "__main__":` is no longer counted as import-time. Its body is
+  module level and so looked like it ran on import, but it only executes when
+  the file is run as a script. Found by scanning the top 200 packages, where it
+  accounted for two of nine flags: fonttools' `eval` under a CLI guard and
+  joblib's `pickle.load` in loky's spawned-child bootstrap. The `else` branch
+  and the `!=` inverse still count, because those do run on import.
 - `frostpy deps` no longer treats everything in an sdist as importable. Dev
   scripts at the archive root, a `scripts/` directory and project templates
   ship with a package but are never reached by `import thepackage`, so their

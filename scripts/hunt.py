@@ -54,7 +54,17 @@ def recent_packages(limit: int) -> list[str]:
     return names[:limit]
 
 
-def download(name: str) -> Path | None:
+def top_packages(limit: int) -> list[str]:
+    """The most-downloaded packages on PyPI, from the public download stats."""
+    url = "https://hugovk.github.io/top-pypi-packages/top-pypi-packages.min.json"
+    request = urllib.request.Request(url, headers=UA)
+    with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310 - pinned https
+        data = json.load(response)
+    rows = data.get("rows") or data.get("data") or []
+    return [row["project"] for row in rows[:limit]]
+
+
+def download(name: str, prefer: str = "sdist") -> Path | None:
     """Fetch one release archive and extract it. Never installs, never runs."""
     target = WORK / name
     if (target / ".ok").exists():
@@ -66,8 +76,13 @@ def download(name: str) -> Path | None:
     except Exception:
         return None
     urls = meta.get("urls") or []
-    # Prefer the sdist: it carries setup.py, which is the install-time payload.
-    chosen = next((u for u in urls if u["packagetype"] == "sdist"), None) or next(iter(urls), None)
+    # An sdist carries setup.py, the install-time payload. A wheel is what
+    # actually lands in site-packages and gets imported. Which matters depends
+    # on the question being asked.
+    chosen = next((u for u in urls if u["packagetype"] == prefer), None)
+    if chosen is None and prefer == "bdist_wheel":
+        chosen = next((u for u in urls if u["packagetype"] == "sdist"), None)
+    chosen = chosen or next(iter(urls), None)
     if not chosen or chosen["size"] > 25_000_000:
         return None
     try:
@@ -96,15 +111,23 @@ def download(name: str) -> Path | None:
 
 
 def main() -> int:
-    limit = int(sys.argv[1]) if len(sys.argv) > 1 else 200
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    top = "--top" in sys.argv
+    limit = int(args[0]) if args else 200
     WORK.mkdir(parents=True, exist_ok=True)
-    names = recent_packages(limit)
-    print(f"{len(names)} recently published packages to check", file=sys.stderr)
+    if top:
+        names = top_packages(limit)
+        prefer = "bdist_wheel"  # what actually gets installed and imported
+        print(f"top {len(names)} most-downloaded packages", file=sys.stderr)
+    else:
+        names = recent_packages(limit)
+        prefer = "sdist"
+        print(f"{len(names)} recently published packages to check", file=sys.stderr)
 
     checked = 0
     suspicious: list[tuple[str, list, list, list]] = []
     for index, name in enumerate(names, 1):
-        directory = download(name)
+        directory = download(name, prefer)
         if directory is None:
             continue
         checked += 1
