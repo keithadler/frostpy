@@ -95,3 +95,104 @@ class TestNoFalsePositives:
         # inner() is reported through outer() at most once; the point is that
         # the analysis does not silently chain arbitrarily deep.
         assert len(flows(src)) <= 1
+
+
+class TestClassMethods:
+    """Python is class-heavy, and analysing methods in isolation misses the
+    commonest real shape: a service object with a private helper, or an
+    attribute set in one method and used in another."""
+
+    def test_self_method_that_sinks_its_argument(self):
+        src = (
+            "import os, sys\n"
+            "class C:\n"
+            "    def run(self, c):\n"
+            "        os.system(c)\n"
+            "    def go(self):\n"
+            "        self.run(sys.argv[1])\n"
+        )
+        assert flows(src) == ["sys.argv->os.system (via self.run())"]
+
+    def test_the_self_offset_is_right(self):
+        """Call argument 0 is parameter 1, because parameter 0 is self."""
+        src = (
+            "import os, sys\n"
+            "class C:\n"
+            "    def run(self, label, c):\n"
+            "        os.system(c)\n"
+            "    def go(self):\n"
+            "        self.run('x', sys.argv[1])\n"
+        )
+        assert flows(src) == ["sys.argv->os.system (via self.run())"]
+
+    def test_the_wrong_parameter_is_not_a_flow(self):
+        src = (
+            "import os, sys\n"
+            "class C:\n"
+            "    def run(self, label, c):\n"
+            "        os.system(c)\n"
+            "    def go(self):\n"
+            "        self.run(sys.argv[1], 'ls')\n"
+        )
+        assert flows(src) == []
+
+    def test_instance_attribute_carries_taint_between_methods(self):
+        src = (
+            "import os, sys\n"
+            "class C:\n"
+            "    def __init__(self):\n"
+            "        self.cmd = sys.argv[1]\n"
+            "    def go(self):\n"
+            "        os.system(self.cmd)\n"
+        )
+        assert flows(src) == ["sys.argv->os.system"]
+
+    def test_a_clean_attribute_stays_clean(self):
+        src = (
+            "import os\n"
+            "class C:\n"
+            "    def __init__(self):\n"
+            "        self.cmd = 'ls'\n"
+            "    def go(self):\n"
+            "        os.system(self.cmd)\n"
+        )
+        assert flows(src) == []
+
+    def test_a_method_returning_untrusted_input(self):
+        src = (
+            "import os\n"
+            "class C:\n"
+            "    def read(self):\n"
+            "        return input()\n"
+            "    def go(self):\n"
+            "        os.system(self.read())\n"
+        )
+        assert flows(src) == ["input()->os.system"]
+
+    def test_a_web_service_class(self):
+        """The shape that matters: a route method calling a private helper."""
+        src = (
+            "from flask import request\n"
+            "import subprocess\n"
+            "class Service:\n"
+            "    def load(self):\n"
+            "        self.q = request.args['q']\n"
+            "    def run(self):\n"
+            "        subprocess.run(self.q, shell=True)\n"
+        )
+        assert flows(src) == ["request.args->subprocess.run(shell=True)"]
+
+    def test_a_helper_that_does_not_sink(self):
+        src = (
+            "import sys\n"
+            "class C:\n"
+            "    def fmt(self, c):\n"
+            "        return c.upper()\n"
+            "    def go(self):\n"
+            "        print(self.fmt(sys.argv[1]))\n"
+        )
+        assert flows(src) == []
+
+    def test_an_ordinary_attribute_is_not_taint(self):
+        src = "import os\nclass C:\n    def __init__(self):\n        self.name = 'x'\n    def go(self):\n        os.system(self.name)\n"
+        assert flows(src) == []

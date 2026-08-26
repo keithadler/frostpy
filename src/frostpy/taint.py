@@ -171,6 +171,9 @@ class TaintAnalyzer(ast.NodeVisitor):
         from_imports: dict[str, tuple[str, str]],
         sink_params: dict[str, dict[int, str]] | None = None,
         tainted_returns: dict[str, str] | None = None,
+        self_sinks: dict[str, dict[int, str]] | None = None,
+        self_returns: dict[str, str] | None = None,
+        self_attrs: dict[str, str] | None = None,
     ):
         self.file = file
         self.source = source
@@ -183,6 +186,11 @@ class TaintAnalyzer(ast.NodeVisitor):
         # and which return an untrusted value.
         self.sink_params = sink_params or {}
         self.tainted_returns = tainted_returns or {}
+        # The same three things for sibling methods of the enclosing class,
+        # plus instance attributes that carry taint between methods.
+        self.self_sinks = self_sinks or {}
+        self.self_returns = self_returns or {}
+        self.self_attrs = self_attrs or {}
 
     # -- helpers ---------------------------------------------------------
     def _expr(self, node: ast.AST) -> str:
@@ -293,6 +301,10 @@ class TaintAnalyzer(ast.NodeVisitor):
         if isinstance(node, ast.Name):
             return self.tainted.get(node.id)
         if isinstance(node, ast.Attribute):
+            # self.cmd, where some method of this class assigned it untrusted input
+            if isinstance(node.value, ast.Name) and node.value.id == "self":
+                if label := self.self_attrs.get(node.attr):
+                    return label
             dotted = _dotted(node)
             if dotted:
                 head, _, attr = dotted.rpartition(".")
@@ -362,6 +374,10 @@ class TaintAnalyzer(ast.NodeVisitor):
             return None
         if isinstance(func, ast.Attribute):
             attr = func.attr
+            # self.read_input() where that method returns untrusted input
+            if isinstance(func.value, ast.Name) and func.value.id == "self":
+                if label := self.self_returns.get(attr):
+                    return label
             if attr in SOURCE_METHODS:
                 return SOURCE_METHODS[attr]
             # requests.get(...) / urlopen(...): the response is somebody else's.
@@ -526,6 +542,14 @@ class TaintAnalyzer(ast.NodeVisitor):
                 self._check_dotted_sink(module, attr, node)
         elif isinstance(func, ast.Attribute):
             attr = func.attr
+            # self.run(tainted) where run() passes that parameter to a sink.
+            # Call argument i is parameter i+1, because parameter 0 is self.
+            if isinstance(func.value, ast.Name) and func.value.id == "self" and attr in self.self_sinks:
+                for index, argument in enumerate(node.args):
+                    sink = self.self_sinks[attr].get(index + 1)
+                    if sink and (source := self.taint_of(argument)):
+                        self._report(source, f"{sink} (via self.{attr}())", node)
+                return
             # cursor.execute(f"... {tainted} ..."): SQL injection. Only the query
             # itself counts; a tainted value in the params tuple is the safe,
             # parameterised form and must never be reported.
@@ -592,6 +616,32 @@ def _functions(tree: ast.AST) -> dict[str, ast.AST]:
     return out
 
 
+#: Every name that could possibly be a sink. Used only as a cheap filter: a
+#: function that never mentions one cannot carry a parameter to a sink, so it
+#: does not need the (much more expensive) probe below. This is what keeps the
+#: interprocedural pass from costing a probe per parameter of every function in
+#: the file.
+_SINK_NAMES: frozenset[str] = (
+    frozenset(SINK_BUILTINS)
+    | {attr for _, attr in SINK_ATTRS}
+    | SUBPROCESS_FUNCS
+    | frozenset(FRAMEWORK_SINKS)
+    | SQL_METHODS
+    | ASYNC_PROCESS_FUNCS
+    | EGRESS_METHODS
+    | {method for methods in EGRESS.values() for method in methods}
+)
+
+
+def _mentions_a_sink(fn: ast.AST) -> bool:
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Name) and node.id in _SINK_NAMES:
+            return True
+        if isinstance(node, ast.Attribute) and node.attr in _SINK_NAMES:
+            return True
+    return False
+
+
 def _sink_params(
     fn: ast.AST, file: str, source: str, modules: dict[str, str], from_imports: dict[str, tuple[str, str]]
 ) -> dict[int, str]:
@@ -602,7 +652,7 @@ def _sink_params(
     duplicating them, so a helper can never drift from a direct call.
     """
     args = getattr(fn, "args", None)
-    if args is None:
+    if args is None or not _mentions_a_sink(fn):
         return {}
     names = [a.arg for a in [*args.posonlyargs, *args.args, *args.kwonlyargs]]
     result: dict[int, str] = {}
@@ -620,10 +670,60 @@ def _sink_params(
     return result
 
 
+def _method_owner(tree: ast.AST) -> dict[ast.AST, ast.ClassDef]:
+    """Method node -> the class that defines it."""
+    out: dict[ast.AST, ast.ClassDef] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef):
+            for item in node.body:
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    out[item] = node
+    return out
+
+
+def _tainted_attributes(
+    cls: ast.ClassDef, file: str, source: str, modules: dict[str, str], from_imports: dict[str, tuple[str, str]]
+) -> dict[str, str]:
+    """Instance attributes ever assigned an untrusted value, anywhere in the class.
+
+    `self.cmd = sys.argv[1]` in `__init__` and `os.system(self.cmd)` in another
+    method is one of the commonest shapes in real Python, and analysing methods
+    in isolation misses all of it. This is a may-analysis across the whole
+    class: assigned tainted anywhere means treated as tainted everywhere, which
+    is the right default when the question is whether an attacker reaches a
+    sink.
+    """
+    found: dict[str, str] = {}
+    for method in cls.body:
+        if not isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        probe = TaintAnalyzer(file, source, modules, from_imports)
+        for statement in method.body:
+            if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            probe.visit(statement)
+        for node in ast.walk(method):
+            if not isinstance(node, ast.Assign):
+                continue
+            label = probe.taint_of(node.value)
+            if not label:
+                continue
+            for target in node.targets:
+                if (
+                    isinstance(target, ast.Attribute)
+                    and isinstance(target.value, ast.Name)
+                    and target.value.id == "self"
+                ):
+                    found.setdefault(target.attr, label)
+    return found
+
+
 def _returns_taint(
     fn: ast.AST, file: str, source: str, modules: dict[str, str], from_imports: dict[str, tuple[str, str]]
 ) -> str | None:
     """Does this function return an untrusted value with no argument needed?"""
+    if not any(isinstance(n, ast.Return) and n.value is not None for n in ast.walk(fn)):
+        return None
     probe = TaintAnalyzer(file, source, modules, from_imports)
     for child in fn.body:  # type: ignore[attr-defined]
         if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -655,6 +755,25 @@ def taint(file: str, source: str) -> list[Flow]:
         for name, fn in functions.items()
         if (label := _returns_taint(fn, file, source, ex.modules, ex.from_imports))
     }
+    # Per class: which sibling methods sink a parameter, which return untrusted
+    # input, and which instance attributes carry taint between methods.
+    owner = _method_owner(tree)
+    class_info: dict[int, tuple[dict[str, dict[int, str]], dict[str, str], dict[str, str]]] = {}
+    for cls in {id(c): c for c in owner.values()}.values():
+        methods = [m for m in cls.body if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        sinks = {
+            m.name: params
+            for m in methods
+            if (params := _sink_params(m, file, source, ex.modules, ex.from_imports))
+        }
+        returns = {
+            m.name: label
+            for m in methods
+            if (label := _returns_taint(m, file, source, ex.modules, ex.from_imports))
+        }
+        attrs = _tainted_attributes(cls, file, source, ex.modules, ex.from_imports)
+        class_info[id(cls)] = (sinks, returns, attrs)
+
     flows: list[Flow] = []
     # Analyze each function separately (a fresh taint set), plus module level.
     scopes: list[ast.AST] = [tree]
@@ -662,7 +781,19 @@ def taint(file: str, source: str) -> list[Flow]:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             scopes.append(node)
     for scope in scopes:
-        analyzer = TaintAnalyzer(file, source, ex.modules, ex.from_imports, sink_params, tainted_returns)
+        cls = owner.get(scope)
+        self_sinks, self_returns, self_attrs = class_info.get(id(cls), ({}, {}, {})) if cls else ({}, {}, {})
+        analyzer = TaintAnalyzer(
+            file,
+            source,
+            ex.modules,
+            ex.from_imports,
+            sink_params,
+            tainted_returns,
+            self_sinks,
+            self_returns,
+            self_attrs,
+        )
         for child in scope.body if hasattr(scope, "body") else []:  # type: ignore[attr-defined]
             # do not descend into nested functions here; they get their own scope
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):

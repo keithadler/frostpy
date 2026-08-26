@@ -124,6 +124,22 @@ What a helper does is discovered by running the ordinary analysis with one
 parameter marked tainted, so a helper can never drift from a direct call, and
 only the parameter that actually reaches the sink counts.
 
+Classes work the same way, which matters because Python is class-heavy and the
+commonest real shape is a service object with a private helper:
+
+```python
+class Service:
+    def load(self):
+        self.q = request.args["q"]      # set in one method
+    def run(self):
+        subprocess.run(self.q, shell=True)
+#       request.args -> subprocess.run(shell=True)   <- used in another
+```
+
+An attribute assigned untrusted input anywhere in a class is treated as
+untrusted everywhere in it, and `self.helper(tainted)` is followed the same way
+a module-level helper is.
+
 Taint dies at any call the analysis cannot see through, so `sanitize(x)` ends
 the chain rather than guessing, and function scopes do not leak into each
 other.
@@ -317,9 +333,10 @@ imports, submodules and shadowing; the checker supports scoped grants,
 `forbid`, expiring grants, shared bases (`extends`), baselines, inline
 suppressions and changed-lines mode; taint covers command injection (sync and
 async), SQL injection, SSTI, XSS and traversal, one hop through local
-helpers; exfiltration (secrets reaching the network) is modelled as its own
+helpers and through class methods and instance attributes; exfiltration
+(secrets reaching the network) is modelled as its own
 direction; import-time is separated from call-time and `frostpy deps` audits an
-installed tree. 157 tests plus a pinned
+installed tree. 176 tests plus a pinned
 corpus of eight real packages.
 
 Run over pip's 389 files it reports 301 capability uses and **zero** taint

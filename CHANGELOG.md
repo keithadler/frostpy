@@ -7,6 +7,20 @@ change the policy grammar or the output schema; the changelog will say so.
 
 ## [Unreleased]
 
+### Added
+
+- Taint follows class methods. `self.helper(tainted)` is resolved against the
+  sibling methods of the enclosing class, with the `self` parameter offset
+  handled, and a method that returns untrusted input taints its caller.
+  Instance attributes carry taint between methods: `self.cmd = sys.argv[1]` in
+  `__init__` and `os.system(self.cmd)` elsewhere is one flow. Python is
+  class-heavy and analysing methods in isolation missed all of it. Rescanning
+  60 installed packages found one more true flow: pip's `pip config edit`
+  interpolates `$EDITOR` into a `shell=True` command string, which frostpy
+  labels `(shell=True)` where click's argv-list `$PAGER` use is not.
+- A cheap pre-filter keeps the interprocedural pass affordable: a function that
+  never mentions any sink name is not probed at all.
+
 ### Fixed
 
 - Branches merge instead of overwriting. `try: c = argv[1] except: c = "ls"`
