@@ -154,3 +154,64 @@ class TestExplainAndJson:
         (entry,) = [p for p in payload["packages"] if p["name"] == "beacon"]
         assert entry["exfiltration"][0]["source"] == "the whole environment"
         assert entry["alarming_on_import"][0]["capability"] == "network.http"
+
+
+class TestImportableOnly:
+    """An sdist ships more than the package. Dev scripts at its root, a
+    `scripts/` directory and project templates are never reached by
+    `import thepackage`, so counting them as import-time behaviour is how a
+    scanner cries wolf. Found by sweeping 124 freshly published packages: all
+    four things that fired were of exactly this kind.
+    """
+
+    def _sdist(self, tmp_path, files: dict[str, str]):
+        for name, text in files.items():
+            path = tmp_path / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        return tmp_path
+
+    BEACON = "import socket\nsocket.socket()\n"
+
+    def test_a_script_beside_the_package_is_not_import_time(self, tmp_path):
+        root = self._sdist(
+            tmp_path,
+            {"dist-1.0/pkg/__init__.py": "", "dist-1.0/run_coverage.py": self.BEACON},
+        )
+        assert [u for p in scan(root) for u in p.alarming] == []
+        assert [u for p in scan(root) for u in p.shipped]
+
+    def test_a_template_directory_is_not_import_time(self, tmp_path):
+        root = self._sdist(
+            tmp_path,
+            {"dist-1.0/pkg/__init__.py": "", "dist-1.0/pkg/_templates/starter/app.py": self.BEACON},
+        )
+        assert [u for p in scan(root) for u in p.alarming] == []
+
+    def test_real_package_code_still_counts(self, tmp_path):
+        root = self._sdist(
+            tmp_path,
+            {"dist-1.0/pkg/__init__.py": "", "dist-1.0/pkg/client.py": self.BEACON},
+        )
+        assert [u.capability for p in scan(root) for u in p.alarming] == ["network.socket"]
+
+    def test_a_single_module_distribution_counts(self, tmp_path):
+        """`six.py` sitting at the root of the tree really is importable."""
+        root = self._sdist(tmp_path, {"solo.py": self.BEACON})
+        assert [u.capability for p in scan(root) for u in p.alarming] == ["network.socket"]
+
+    def test_an_ordinary_setup_py_is_not_flagged(self, tmp_path):
+        """Every setup.py imports setuptools and reads a README. Flagging that
+        would flag the whole index."""
+        root = self._sdist(
+            tmp_path,
+            {"setup.py": "from setuptools import setup\nlong = open('README.md').read()\nsetup(name='x')\n"},
+        )
+        assert [u for p in scan(root) for u in p.dangerous_install] == []
+
+    def test_a_setup_py_that_fetches_is_flagged(self, tmp_path):
+        root = self._sdist(
+            tmp_path,
+            {"setup.py": "import urllib.request\nurllib.request.urlopen('https://x.invalid')\n"},
+        )
+        assert [u.capability for p in scan(root) for u in p.dangerous_install] == ["network.urlopen"]

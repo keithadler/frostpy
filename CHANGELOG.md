@@ -7,6 +7,29 @@ change the policy grammar or the output schema; the changelog will say so.
 
 ## [Unreleased]
 
+### Fixed
+
+- `frostpy deps` no longer treats everything in an sdist as importable. Dev
+  scripts at the archive root, a `scripts/` directory and project templates
+  ship with a package but are never reached by `import thepackage`, so their
+  module-level code is recorded as `shipped` rather than reported as
+  import-time behaviour.
+- Install-time alarming is narrowed to payload-delivery capabilities: network,
+  process, codegen and deserialization. Every `setup.py` imports setuptools and
+  reads a README, so flagging that flagged the whole index.
+- Both found by sweeping 124 freshly published PyPI packages with
+  `scripts/hunt.py`: four packages fired, all four were noise of exactly these
+  two kinds, and after the fix the same sweep is silent.
+
+### Added
+
+- `scripts/hunt.py`: pulls recent uploads from PyPI and looks for the
+  malicious-package signature (exfiltration, an alarming capability on import,
+  payload delivery in `setup.py`). It downloads and analyses statically and
+  never installs or executes anything, and extracts archives with the tar
+  `data` filter because a package built to attack a scanner would put `..` in
+  its member names.
+
 ## [0.4.0] - 2026-08-25
 
 Taint stops being per-file. A helper is followed into the module that
