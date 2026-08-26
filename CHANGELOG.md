@@ -7,6 +7,11 @@ change the policy grammar or the output schema; the changelog will say so.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-08-25
+
+Taint stops being per-file. A helper is followed into the module that
+defines it, which is where real projects keep them.
+
 ### Added
 
 - Whole-project taint. A helper is followed into the file that defines it, so
@@ -17,6 +22,10 @@ change the policy grammar or the output schema; the changelog will say so.
   and nothing else — so a third-party function is never confused with a local
   one of the same name. On 5,404 files across 60 installed packages it reports
   the same five flows as the per-file pass and no new ones.
+- `frostpy explain <capability>`: what a capability means, what fires it, and
+  every phrase that grants or forbids it.
+- `frostpy deps --format json`, so a dependency audit can be consumed by
+  something other than a person.
 
 ## [0.3.0] - 2026-08-25
 

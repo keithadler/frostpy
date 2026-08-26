@@ -17,7 +17,7 @@ from datetime import date
 from pathlib import Path
 
 from . import baseline as baseline_mod
-from .capabilities import FAMILIES, FAMILY_SUMMARY, MEMBER_CODES
+from .capabilities import FAMILIES, FAMILY_SUMMARY, MEMBER_CODES, explain
 from .changed import changed_lines, touches
 from .extract import Use, extract
 from .policy import Policy, PolicyError, load
@@ -232,7 +232,7 @@ def run_audit(paths: list[str], out, err) -> int:
     return 0
 
 
-def run_deps(paths: list[str], out, err, verbose: bool = False) -> int:
+def run_deps(paths: list[str], out, err, verbose: bool = False, fmt: str = "text") -> int:
     """What did you install, and what does it do before you call anything?"""
     from .deps import report, scan
 
@@ -244,7 +244,36 @@ def run_deps(paths: list[str], out, err, verbose: bool = False) -> int:
     if not root.is_dir():
         print(f"frostpy: {root} is not a directory", file=err)
         return 2
-    flagged = report(scan(root), out, verbose)
+    packages = scan(root)
+    if fmt == "json":
+        import json
+
+        json.dump(
+            {
+                "packages": [
+                    {
+                        "name": p.name,
+                        "files": p.files,
+                        "install_time": len(p.install_time),
+                        "at_import": len(p.at_import),
+                        "at_call": len(p.at_call),
+                        "alarming_on_import": [
+                            {"capability": u.capability, "file": u.file, "line": u.line} for u in p.alarming
+                        ],
+                        "exfiltration": [
+                            {"source": f.source, "sink": f.sink, "file": f.file, "line": f.line}
+                            for f in p.exfiltration
+                        ],
+                    }
+                    for p in packages
+                ]
+            },
+            out,
+            indent=2,
+        )
+        print("", file=out)
+        return 1 if any(p.install_time or p.alarming or p.exfiltration for p in packages) else 0
+    flagged = report(packages, out, verbose)
     return 1 if flagged else 0
 
 
@@ -264,6 +293,7 @@ USAGE = """frostpy - a deny-by-default capability linter for Python
   frostpy audit <paths...>      no policy: report what the code reaches for
   frostpy deps [path]           what an installed tree does at install and import
   frostpy capabilities          print the taxonomy
+  frostpy explain <capability>  what one capability means and how to grant it
 
   --format text|json|sarif|github   output format (default text)
   --baseline <file>                 report only findings not in the baseline
@@ -333,8 +363,18 @@ def main(argv: list[str] | None = None, out=None, err=None) -> int:
         return run_init(rest or ["."], out, err)
     if command == "audit":
         return run_audit(rest or ["."], out, err)
+    if command == "explain":
+        if not rest:
+            print("frostpy: explain needs a capability, e.g. frostpy explain pickle", file=err)
+            return 2
+        text = explain(" ".join(rest))
+        if text is None:
+            print(f"frostpy: unknown capability {' '.join(rest)!r}", file=err)
+            return 2
+        print(text, file=out)
+        return 0
     if command == "deps":
-        return run_deps(rest, out, err, verbose="--verbose" in argv)
+        return run_deps(rest, out, err, verbose="--verbose" in argv, fmt=fmt)
     return run_check(positional, out, err, fmt, baseline, update, today, diff)
 
 

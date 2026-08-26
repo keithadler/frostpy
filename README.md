@@ -65,6 +65,7 @@ frostpy init src > frostpy.policy   # grant what the code does today
 frostpy src                         # check; exit 1 on a denial, 2 on an error
 frostpy audit path/to/dep           # no policy: what does this reach for?
 frostpy deps                        # what does my installed tree do on import?
+frostpy explain pickle              # what is this capability, and how do I grant it?
 frostpy capabilities                # the taxonomy
 ```
 
@@ -355,7 +356,7 @@ async), SQL injection, SSTI, XSS and traversal, one hop through local
 helpers, class methods, instance attributes and across files; exfiltration
 (secrets reaching the network) is modelled as its own
 direction; import-time is separated from call-time and `frostpy deps` audits an
-installed tree. 193 tests plus a pinned
+installed tree. 199 tests plus a pinned
 corpus of eight real packages.
 
 Run over pip's 389 files it reports 301 capability uses and **zero** taint
