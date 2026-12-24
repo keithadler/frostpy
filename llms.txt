@@ -14,7 +14,7 @@
 
 ## Commands
 
-After `pip install git+https://github.com/keithadler/frostpy` (not on PyPI yet; do not `pip install frostpy`):
+After `pip install frostpy`:
 
 - `frostpy init src`: write a starter policy from what the code does today.
 - `frostpy src`: check; exit 1 on a denial or a taint flow, 2 when something could not be checked.
