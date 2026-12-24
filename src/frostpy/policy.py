@@ -8,13 +8,19 @@
 Grammar, one rule per line: `policy "<name>"`, `may use <capability>
 [in "<glob>"]`, `forbid <capability>`, `--` starts a comment. Everything not
 granted is denied, which is the whole idea.
+
+A glob is matched against the path relative to the project's `frostpy.policy`,
+with forward slashes, so `src/legacy/*` means the same thing whatever directory
+the check runs from. That goes for inherited rules too: a shared base speaks
+about the project that extends it, not about the directory it is kept in.
 """
 
 from __future__ import annotations
 
 import fnmatch
 import re
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
 
@@ -33,6 +39,13 @@ class Rule:
     line: int
     forbid: bool = False
     until: date | None = None
+    #: The file this rule came from, when that is not the policy itself.
+    origin: str | None = None
+
+    @property
+    def where(self) -> str:
+        """`line 4`, or `line 4 of shared/base.policy` for an inherited rule."""
+        return f"line {self.line} of {self.origin}" if self.origin else f"line {self.line}"
 
     def applies_to(self, path: str) -> bool:
         return self.glob is None or fnmatch.fnmatch(path, self.glob)
@@ -91,11 +104,29 @@ _MAY = re.compile(r'^may use\s+(.+?)(?:\s+in\s+"([^"]*)")?(?:\s+until\s+(\d{4}-\
 _FORBID = re.compile(r"^forbid\s+(.+)$")
 
 
+def _split_note(line: str) -> tuple[str, str]:
+    """Split off a `--` comment, but not at a `--` inside a quoted glob."""
+    quoted = False
+    for index, char in enumerate(line):
+        if char == '"':
+            quoted = not quoted
+        elif not quoted and line.startswith("--", index):
+            return line[:index].strip(), line[index + 2 :].strip()
+    return line.strip(), ""
+
+
+#: Characters that some viewers break a line at, that reorder what is shown, or
+#: that nobody can see. A rule must not be able to look like part of a comment.
+#: The joiners U+200C and U+200D are not here: some languages are written with them.
+_DECEPTIVE = re.compile("[\r\v\f\x1c-\x1e\x85\u200b\u2028\u2029\u202a-\u202e\u2060-\u2069\ufeff]")
+
+
 def parse(text: str, path: str | None = None) -> Policy:
     policy = Policy(path=path)
-    for number, raw in enumerate(text.splitlines(), start=1):
-        body, _, note = raw.partition("--")
-        body, note = body.strip(), note.strip()
+    for number, raw in enumerate(text.replace("\r\n", "\n").split("\n"), start=1):
+        if hidden := _DECEPTIVE.search(raw):
+            raise PolicyError(f"line {number}: contains the invisible character U+{ord(hidden[0]):04X}")
+        body, note = _split_note(raw)
         if not body:
             continue
         if m := _POLICY.match(body):
@@ -124,29 +155,41 @@ def parse(text: str, path: str | None = None) -> Policy:
     return policy
 
 
-def load(path: Path, _seen: frozenset[Path] = frozenset()) -> Policy:
+def _from_disk(path: Path) -> bytes:
+    try:
+        return path.read_bytes()
+    except OSError as e:
+        raise PolicyError(f"{path}: {e.strerror}") from e
+
+
+def load(
+    path: Path, read: Callable[[Path], bytes] = _from_disk, _seen: frozenset[Path] = frozenset()
+) -> Policy:
     """Parse a policy and merge in every base it `extends`.
 
     A base is resolved relative to the file that names it, so a shared policy
     can live one directory up or in a package. The child's rules come last,
     which matters only for `forbid`: a base that forbids something stays
     forbidden, because an inherited prohibition you can silently drop is not a
-    prohibition.
+    prohibition. `read` is where the files come from, which for `--diff` is git.
     """
     path = path.resolve()
     if path in _seen:
         raise PolicyError(f"{path}: circular extends")
     try:
-        text = path.read_text(encoding="utf-8")
-    except OSError as e:
+        text = read(path).decode("utf-8-sig")
+    except UnicodeDecodeError as e:
         raise PolicyError(f"{path}: {e}") from e
-    policy = parse(text, str(path))
+    try:
+        policy = parse(text, str(path))
+    except PolicyError as e:
+        raise PolicyError(f"{path}: {e}") from e
     if not policy.extends:
         return policy
     merged: list[Rule] = []
     for base in policy.extends:
-        parent = load((path.parent / base).resolve(), _seen | {path})
-        merged.extend(parent.rules)
+        parent = load((path.parent / base).resolve(), read, _seen | {path})
+        merged.extend(replace(rule, origin=rule.origin or base) for rule in parent.rules)
     merged.extend(policy.rules)
     policy.rules = merged
     return policy

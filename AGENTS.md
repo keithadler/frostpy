@@ -7,7 +7,7 @@ these are the rules that matter.
 ## The product rule
 
 Zero false positives is the product. Before you finish any change under
-`src/frostpy/extract.py`, `taint.py` or `project.py`, run:
+`src/frostpy/names.py`, `extract.py`, `taint.py` or `project.py`, run:
 
 ```bash
 python scripts/corpus.py
@@ -28,10 +28,10 @@ though the answer turned out the same.
 ## Before you finish
 
 ```bash
-ruff check . && ruff format --check .
+ruff check . && ruff format --check . && mypy
 pytest
 python scripts/corpus.py       # the false-positive guard
-python -m frostpy src          # frostpy on itself, must be clean
+frostpy src                    # frostpy on itself, must be clean
 ```
 
 All four must pass. Do not mark a task done with a failing test, and do not
@@ -40,8 +40,10 @@ weaken a test to make it pass.
 ## How the code is laid out
 
 Read [ARCHITECTURE.md](ARCHITECTURE.md) first. The short version: `discover`
-finds files, `extract` turns them into `Use` records, `taint` asks whether
-untrusted input reaches a sink, `policy` decides, `report` prints.
+finds files, `names` says what each expression refers to, `extract` turns that
+into `Use` records, `taint` asks whether untrusted input reaches a sink,
+`policy` decides, `report` prints. Never match on a bare name in `extract` or
+`taint`; ask `names`.
 
 Two distinctions in the design are load-bearing, and flattening either one
 breaks the tool:
@@ -50,6 +52,9 @@ breaks the tool:
   capability; `subprocess.run(user_input, shell=True)` is a vulnerability.
 - **Import-time is not call-time.** A socket in `__init__.py` has already
   been opened; the same call in a function has not.
+
+And one rule about the exit code: **not checked is not clean**. If a file, path
+or option cannot be honored, say so and exit 2.
 
 ## Conventions that are checked or reviewed
 
@@ -67,8 +72,9 @@ breaks the tool:
 - Do not edit `corpus/expected.txt` by hand.
 - Do not add a dependency without making the case in your summary first.
 - Do not put `# frostpy: allow` or a blanket grant in this repository to make
-  a check pass. The one suppression that exists names its capability and
-  gives a reason, and sits at the call site.
+  a check pass. The one suppression in `src/` names its capability, gives a
+  reason, and sits at the call site; the grants in `frostpy.policy` name one
+  file each.
 - Do not change the wording of a denial line without updating README.md and
   COMPARISON.md, which quote real output.
 - Do not run `scripts/hunt.py` in a way that installs anything. It downloads

@@ -39,10 +39,10 @@ git clone https://github.com/keithadler/frostpy
 cd frostpy
 python -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
-pytest                        # about half a second
-ruff check . && ruff format --check .
+pytest                        # a few seconds
+ruff check . && ruff format --check . && mypy
 python scripts/corpus.py      # needs network the first time
-python -m frostpy src         # frostpy on itself, must be clean
+frostpy src                   # frostpy on itself, must be clean
 ```
 
 Python 3.10 or later. No runtime dependencies.
@@ -50,8 +50,9 @@ Python 3.10 or later. No runtime dependencies.
 ## How the code is laid out
 
 See [ARCHITECTURE.md](ARCHITECTURE.md). The short version: `discover` finds
-files, `extract` turns them into `Use` records, `taint` asks whether
-untrusted input reaches a sink, `policy` decides, `report` prints.
+files, `names` says what each expression refers to, `extract` turns that into
+`Use` records, `taint` asks whether untrusted input reaches a sink, `policy`
+decides, `report` prints.
 
 ## Adding a capability
 
@@ -59,15 +60,16 @@ untrusted input reaches a sink, `policy` decides, `report` prints.
    positives, and a `must stay quiet` block with every look-alike you can
    think of - the same name on another object, a dict key, a local that
    shadows the module, a string, an attribute of an unrelated class.
-2. Add the mapping in `src/frostpy/extract.py`. Resolution goes through the
-   import table, so `import os as _o; _o.system(...)` is found and
-   `from mymod import system` is not.
+2. Add the mapping in `src/frostpy/extract.py`. Resolution is not your
+   problem: `names.py` hands you a dotted path, so `import os as _o;
+   _o.system(...)` arrives as `os.system` and `from mymod import system` does
+   not.
 3. Add the code to `MEMBER_CODES` in `src/frostpy/capabilities.py`, with a
    phrase if one reads naturally, and a line in `TRIGGERS` so
    `frostpy explain` can describe it.
 4. `python scripts/corpus.py`. Read the diff. Every new finding must be a
    verified true positive.
-5. Document it in the README table.
+5. `python scripts/gen_docs.py`, and the README table if the family is new.
 
 ## Adding a taint source or sink
 
@@ -89,6 +91,15 @@ wrong. Only bulk secrets count for exfiltration; never one indexed key.
 - **`ruff` formats and lints everything.**
 - **No dependencies.** The tool installs into other people's CI. If you think
   one is unavoidable, make the case in the pull request first.
+
+## Releasing
+
+1. Move `[Unreleased]` in the changelog under the new version and date, and set
+   the version in `pyproject.toml` and `src/frostpy/__init__.py`.
+2. Merge, then push a tag: `git tag v0.5.0 && git push origin v0.5.0`.
+3. `.github/workflows/release.yml` tests that commit, checks that the tag, the
+   package and the wheel agree, and publishes to PyPI. The first time, register
+   the workflow as a trusted publisher on PyPI; the file says how.
 
 ## Reporting a false positive
 

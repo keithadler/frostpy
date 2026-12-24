@@ -1,8 +1,15 @@
 policy "frostpy"
--- frostpy reads source and writes a report. It reaches for nothing at
--- runtime, so this policy grants nothing: everything is denied by default
--- and `frostpy src` must stay clean.
+-- frostpy reads source and writes a report. Each file it may touch, and why,
+-- is one line below; anything else is denied by default. It never reaches the
+-- network, never evaluates what it reads, and has no dependencies.
 --
--- The one real capability in the tool is reading a git diff for `--diff`.
--- It is granted at the call site with an inline suppression instead of a
--- line here, so the reason sits next to the code it excuses.
+-- The one process it starts is git, for `--diff`. That is granted at the call
+-- site with an inline suppression, so the reason sits next to the code.
+may use filesystem.open in "src/frostpy/source.py"     -- the Python files under review
+may use filesystem.open in "src/frostpy/discover.py"   -- the first line, to recognize a script
+may use filesystem.open in "src/frostpy/policy.py"     -- the policy and what it extends
+may use filesystem.open in "src/frostpy/changed.py"    -- a file `--diff` judges, to compare
+may use filesystem.open in "src/frostpy/baseline.py"   -- the accepted findings
+may use filesystem.write in "src/frostpy/baseline.py"  -- only with --update-baseline
+may use env.read in "src/frostpy/cli.py"      -- $VIRTUAL_ENV, to find what `deps` should scan
+may use filesystem.open in "src/frostpy/cli.py"       -- /dev/null, when the reader of a pipe has gone

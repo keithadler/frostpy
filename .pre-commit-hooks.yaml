@@ -2,6 +2,10 @@
   name: frostpy
   description: Deny-by-default capability linter for Python
   entry: frostpy
+  # File names follow, and one that starts with a dash is still a file name.
+  args: ["--"]
   language: python
   types: [python]
   pass_filenames: true
+  # One process sees every file, so a helper in one is followed into another.
+  require_serial: true

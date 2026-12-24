@@ -2,7 +2,7 @@
 
 Codes are `family.member`. A policy may name a family (`may use the network`)
 or a single member (`network.socket`). Keep FAMILIES and MEMBER_CODES in step
-with the recognizers - test_capabilities.py enforces it.
+with the recognizers - tests/test_extract.py enforces it.
 """
 
 FAMILIES: tuple[str, ...] = (
@@ -29,6 +29,7 @@ MEMBER_CODES: tuple[str, ...] = (
     "network.socket",
     "network.http",
     "network.urlopen",
+    "network.protocol",
     # filesystem: reading and writing outside memory
     "filesystem.open",
     "filesystem.remove",
@@ -54,7 +55,8 @@ CAPABILITY_PHRASES: dict[str, str] = {
     "everything": "*",
     # codegen
     "code generation": "codegen",
-    "eval": "codegen",
+    "eval": "codegen.eval",
+    "exec": "codegen.exec",
     # process
     "subprocesses": "process",
     "running programs": "process",
@@ -64,9 +66,11 @@ CAPABILITY_PHRASES: dict[str, str] = {
     "network": "network",
     "http requests": "network.http",
     "sockets": "network.socket",
+    "mail and file transfer": "network.protocol",
     # filesystem
     "the file system": "filesystem",
     "file access": "filesystem",
+    "writing files": "filesystem.write",
     "deleting files": "filesystem.remove",
     # deserialize
     "pickle": "deserialize.pickle",
@@ -88,7 +92,7 @@ CAPABILITY_PHRASES: dict[str, str] = {
 FAMILY_SUMMARY: dict[str, str] = {
     "codegen": "turns data into code: eval, exec, compile",
     "process": "runs another program: subprocess, os.system, os.spawn*",
-    "network": "reaches off the machine: sockets, requests/httpx, urlopen",
+    "network": "reaches off the machine: sockets, HTTP clients, urlopen, mail and file transfer",
     "filesystem": "opens, writes or removes files",
     "deserialize": "builds objects from bytes: pickle, marshal, yaml.load, shelve",
     "importing": "chooses code at runtime: importlib, __import__",
@@ -97,28 +101,30 @@ FAMILY_SUMMARY: dict[str, str] = {
 }
 
 
-#: What triggers each member code, for `frostpy explain`.
+#: What triggers each member code, for `frostpy explain`. The complete list is
+#: in docs/CAPABILITIES.md, generated from the tables in `extract.py`.
 TRIGGERS: dict[str, str] = {
     "codegen.eval": "eval(...)",
-    "codegen.exec": "exec(...)",
+    "codegen.exec": "exec(...), code.interact, code.InteractiveInterpreter",
     "codegen.compile": "compile(...)",
     "process.subprocess": "subprocess.run/Popen/call/check_output, asyncio.create_subprocess_*",
-    "process.system": "os.system, os.popen",
-    "process.spawn": "os.execv*, os.spawn*, os.fork",
-    "network.socket": "socket.socket, socket.create_connection, asyncio.open_connection",
-    "network.http": "requests/httpx/aiohttp calls",
-    "network.urlopen": "urllib.request.urlopen, urlretrieve",
-    "filesystem.open": "open(...)",
-    "filesystem.remove": "os.remove/unlink/rmdir, shutil.rmtree",
-    "filesystem.write": "shutil.copy/copytree/move",
-    "deserialize.pickle": "pickle/dill/cPickle load and loads",
+    "process.system": "os.system, os.popen, and any subprocess call with shell=True",
+    "process.spawn": "os.exec*, os.spawn*, os.posix_spawn, os.fork, pty.spawn",
+    "network.socket": "socket.socket, create_connection, name lookups, asyncio.open_connection, servers",
+    "network.http": "requests/httpx/aiohttp/urllib3 calls, http.client connections",
+    "network.urlopen": "urllib.request.urlopen, urlretrieve, build_opener",
+    "network.protocol": "smtplib, ftplib, imaplib, poplib, telnetlib, paramiko connections",
+    "filesystem.open": "open(...), os.open, codecs.open, Path.open/read_text/read_bytes",
+    "filesystem.remove": "os.remove/unlink/rmdir, shutil.rmtree, Path.unlink/rmdir",
+    "filesystem.write": "shutil.copy/move, os.rename/mkdir/chmod, tempfile, Path.write_text/mkdir",
+    "deserialize.pickle": "pickle/dill/cloudpickle/joblib load, pandas.read_pickle, numpy.load(allow_pickle)",
     "deserialize.marshal": "marshal.load, marshal.loads",
-    "deserialize.yaml": "yaml.load, yaml.unsafe_load",
+    "deserialize.yaml": "yaml.load, unsafe_load, full_load - but not with a SafeLoader",
     "deserialize.shelve": "shelve.open",
-    "importing.dynamic": "importlib.import_module, __import__",
-    "native.ctypes": "ctypes.CDLL, WinDLL, cdll",
+    "importing.dynamic": "importlib.import_module, __import__, runpy, SourceFileLoader",
+    "native.ctypes": "ctypes.CDLL/WinDLL, ctypes.cdll, cffi dlopen",
     "env.read": "os.getenv, os.environ",
-    "env.write": "os.putenv, os.unsetenv",
+    "env.write": "os.environ[...] = ..., os.environ.update/pop, os.putenv, os.unsetenv",
 }
 
 

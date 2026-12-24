@@ -26,8 +26,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from frostpy.extract import extract
-from frostpy.taint import taint
+from frostpy.project import Project
 
 CORPUS = ROOT / "corpus"
 CACHE = CORPUS / ".cache"
@@ -84,46 +83,39 @@ def main() -> int:
     for pkg in manifest["packages"]:
         directory = fetch(pkg)
         label = f"{pkg['name']}@{pkg['version']}"
-        for file in python_files(directory):
+        paths = python_files(directory)
+        # As one project, the way `frostpy <path>` sees it, so that a use
+        # reached through a re-export in another file is pinned here too.
+        project = Project(directory, paths, lambda path, top=directory: path.relative_to(top).as_posix())
+        for result in project.run():
             files += 1
-            relative = file.relative_to(directory)
-            try:
-                source = file.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                continue
-            total_bytes += len(source)
-            try:
-                for use in extract(str(relative), source):
-                    expression = " ".join(use.expression.split())[:80]
-                    # Pin when it runs, not just that it happens: a regression
-                    # in the import-time analysis must fail here too.
-                    when = "@import" if use.at_import else "@call"
-                    lines.append(
-                        f"{label}/{relative}:{use.line}:{use.column} {use.capability} {when} {expression}"
-                    )
-                for flow in taint(str(relative), source):
-                    expression = " ".join(flow.expression.split())[:80]
-                    lines.append(
-                        f"{label}/{relative}:{flow.line}:{flow.column}"
-                        f" TAINT {flow.source}->{flow.sink} {expression}"
-                    )
-            except SyntaxError as e:
+            total_bytes += len(result.source)
+            if result.error:
                 # Real packages ship Python 2 files and templates; record it so
                 # a change in what parses is visible rather than silent.
-                lines.append(f"{label}/{relative}: PARSE ERROR {e.msg}")
-            except RecursionError:
-                lines.append(f"{label}/{relative}: TOO DEEP")
+                lines.append(f"{label}/{result.file}: PARSE ERROR {result.error}")
+            for use in result.uses:
+                # Pin when it runs, not just that it happens: a regression
+                # in the import-time analysis must fail here too.
+                when = "@import" if use.at_import else "@call"
+                where = f"{label}/{result.file}:{use.line}:{use.column}"
+                lines.append(f"{where} {use.capability} {when} {use.expression[:80]}")
+            for flow in result.flows:
+                lines.append(
+                    f"{label}/{result.file}:{flow.line}:{flow.column}"
+                    f" TAINT {flow.source}->{flow.sink} {flow.expression[:80]}"
+                )
     lines.sort()
     seconds = time.perf_counter() - start
     actual = "\n".join(lines) + ("\n" if lines else "")
     summary = f"{files} files, {total_bytes / 1e6:.1f} MB, {len(lines)} findings, {seconds:.2f}s"
 
     if "--update" in sys.argv:
-        EXPECTED.write_text(actual)
+        EXPECTED.write_text(actual, encoding="utf-8", newline="\n")
         sys.stderr.write(f"wrote {len(lines)} findings to {EXPECTED.relative_to(ROOT)} ({summary})\n")
         return 0
 
-    expected = EXPECTED.read_text() if EXPECTED.is_file() else ""
+    expected = EXPECTED.read_text(encoding="utf-8") if EXPECTED.is_file() else ""
     have = {line for line in expected.splitlines() if line}
     got = set(lines)
     added = [line for line in lines if line not in have]
