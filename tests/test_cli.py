@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -124,6 +125,21 @@ class TestNothingCheckedIsNotClean:
         repo({"a.py": source + SHELL, "frostpy.policy": ""})
         assert main(["a.py"]) == 1
         assert "process.system" in capsys.readouterr().out
+
+    def test_windows_has_no_stack_of_256_mib(self, repo, monkeypatch, capsys):
+        """It takes anything below that. Refused, the tool fell back to the
+        stack it had, and long code was "too deeply nested" there only."""
+        real = threading.stack_size
+
+        def windows(*size):
+            if size and size[0] >= 256 * 1024 * 1024:
+                raise ValueError(f"size not valid: {size[0]} bytes")
+            return real(*size)
+
+        monkeypatch.setattr(threading, "stack_size", windows)
+        chain = "".join(f"{'el' if i else ''}if x == {i}:\n    pass\n" for i in range(1200))
+        repo({"a.py": chain + SHELL, "frostpy.policy": ""})
+        assert main(["a.py"]) == 1
 
     def test_init_and_audit_say_so_too(self, repo):
         repo({"a.py": "def (:\n"})

@@ -562,7 +562,7 @@ def _with_room(run: Callable[[], int]) -> int:
 
     limit, size = sys.getrecursionlimit(), threading.stack_size()
     try:
-        threading.stack_size(256 * 1024 * 1024)
+        threading.stack_size(255 * 1024 * 1024)  # Windows refuses 256
         thread = threading.Thread(target=target, daemon=True)
         sys.setrecursionlimit(max(limit, 20_000))
         thread.start()
