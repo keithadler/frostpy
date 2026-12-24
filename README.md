@@ -54,15 +54,17 @@ before you adopt a dependency you have not read.
 
 ## Install
 
-frostpy is not on PyPI yet, so install it from the repository. It needs Python
-3.10 or later and nothing else.
+frostpy needs Python 3.10 or later and nothing else.
+
+```bash
+pip install frostpy
+```
+
+For what is on `main` and not released yet, install from the repository:
 
 ```bash
 pip install git+https://github.com/keithadler/frostpy
 ```
-
-Do not `pip install frostpy` until this page says so: nobody has published
-that name, and a name nobody owns is one anybody can take.
 
 ## Use
 
@@ -380,7 +382,7 @@ shell, and say so: IPython's pager and `pip config edit`.
 
 ## How it compares
 
-[COMPARISON.md](COMPARISON.md) runs frostpy and bandit over the same pinned
+[COMPARISON.md] runs frostpy and bandit over the same pinned
 corpus, reproducibly. Short version: over eight mature libraries bandit reports
 187 findings, half of them `assert` and `try/except/pass`, plus seventeen
 "possible hardcoded password" hits on strings such as `'lparen'`, `'None'` and
@@ -483,29 +485,41 @@ a `shell=` that is anything but plainly false, and `["bash", "-c", text]`.
 ## Status
 
 Beta. The policy grammar and the report formats are settling; before 1.0 a
-minor version may still change them, and [CHANGELOG.md](CHANGELOG.md) says so
+minor version may still change them, and [CHANGELOG.md] says so
 when one does.
 
 It is not a sandbox and cannot be one. Names built at runtime and compiled
 extensions are out of reach, on purpose and
-[in writing](SECURITY.md#what-frostpy-promises-and-what-it-does-not). What it
+[in writing]. What it
 can do is make sure that nothing ordinary arrives without somebody having
 agreed to it.
 
 ## Project
 
-- [ARCHITECTURE.md](ARCHITECTURE.md) - the pipeline, the two load-bearing
+- [ARCHITECTURE.md] - the pipeline, the two load-bearing
   distinctions, the invariants.
-- [CONTRIBUTING.md](CONTRIBUTING.md) - the zero-false-positive rule and how the
+- [CONTRIBUTING.md] - the zero-false-positive rule and how the
   corpus enforces it.
-- [COMPARISON.md](COMPARISON.md) - frostpy against bandit over the same pinned
+- [COMPARISON.md] - frostpy against bandit over the same pinned
   corpus, reproducible, and fair about what bandit does better.
-- [SECURITY.md](SECURITY.md) - what a green run promises, what it does not, and
+- [SECURITY.md] - what a green run promises, what it does not, and
   how to report a bypass privately.
-- [AGENTS.md](AGENTS.md) - instructions for AI agents changing this repository.
-- [docs/CAPABILITIES.md](docs/CAPABILITIES.md) - every code, what fires it, and
+- [AGENTS.md] - instructions for AI agents changing this repository.
+- [docs/CAPABILITIES.md] - every code, what fires it, and
   the policy phrases that grant it. Generated from the source; CI checks it.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE].
+
+<!-- Absolute, because this file is also the page on PyPI. -->
+
+[COMPARISON.md]: https://github.com/keithadler/frostpy/blob/main/COMPARISON.md
+[CHANGELOG.md]: https://github.com/keithadler/frostpy/blob/main/CHANGELOG.md
+[in writing]: https://github.com/keithadler/frostpy/blob/main/SECURITY.md#what-frostpy-promises-and-what-it-does-not
+[ARCHITECTURE.md]: https://github.com/keithadler/frostpy/blob/main/ARCHITECTURE.md
+[CONTRIBUTING.md]: https://github.com/keithadler/frostpy/blob/main/CONTRIBUTING.md
+[SECURITY.md]: https://github.com/keithadler/frostpy/blob/main/SECURITY.md
+[AGENTS.md]: https://github.com/keithadler/frostpy/blob/main/AGENTS.md
+[docs/CAPABILITIES.md]: https://github.com/keithadler/frostpy/blob/main/docs/CAPABILITIES.md
+[LICENSE]: https://github.com/keithadler/frostpy/blob/main/LICENSE
