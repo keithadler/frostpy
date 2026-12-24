@@ -7,6 +7,8 @@ change the policy grammar or the output schema; the changelog will say so.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-24
+
 The gate could be walked past, mostly by accident. This release closes every
 way found by attacking it: by hand, by scanning 16,143 files from 177 popular
 packages, and by importing real packages under an audit hook to see what they

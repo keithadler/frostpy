@@ -5,4 +5,4 @@ run a subprocess, reach the network, deserialize with pickle - and the check
 fails on anything the code reaches for that the policy does not grant.
 """
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
