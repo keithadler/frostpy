@@ -7,39 +7,46 @@ branding:
 
 inputs:
   paths:
-    description: Space-separated paths to analyze.
+    description: Paths to analyze, separated by spaces or newlines.
     required: false
     default: "."
   format:
     description: Output format - github (inline annotations), text, json, or sarif.
     required: false
     default: github
+  output:
+    description: Write the report to this file instead of the log, e.g. "frostpy.sarif" for github/codeql-action/upload-sarif.
+    required: false
+    default: ""
   args:
     description: Extra command-line arguments, e.g. "--baseline .frostpy-baseline.txt --diff origin/main".
     required: false
     default: ""
   fail-on-findings:
-    description: Fail the job when a capability use is denied. Set to "false" for an informational run.
+    description: Fail the job when a capability use is denied. Only "false" turns this off, for an informational run. Code that could not be read fails the job either way.
     required: false
     default: "true"
 
 runs:
   using: composite
   steps:
-    - uses: actions/setup-python@v5
+    # A Python for frostpy alone. `update-environment: false` leaves the job's
+    # own Python on PATH, so adding this step cannot change what later ones run.
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      id: python
       with:
-        python-version: "3.12"
-    - name: Install frostpy
-      shell: bash
-      working-directory: ${{ github.action_path }}
-      run: python -m pip install --disable-pip-version-check .
+        python-version: "3.14"
+        update-environment: false
     - name: Run frostpy
       shell: bash
       # Inputs reach the script through the environment only. Splicing them
       # into the script body with ${{ }} would be a shell injection vector.
       env:
+        FROSTPY_PYTHON: ${{ steps.python.outputs.python-path }}
         FROSTPY_PATHS: ${{ inputs.paths }}
         FROSTPY_FORMAT: ${{ inputs.format }}
+        FROSTPY_OUTPUT: ${{ inputs.output }}
         FROSTPY_ARGS: ${{ inputs.args }}
         FROSTPY_FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings }}
-      run: bash "${{ github.action_path }}/scripts/action.sh"
+        FROSTPY_ACTION: ${{ github.action_path }}
+      run: bash "$FROSTPY_ACTION/scripts/action.sh"

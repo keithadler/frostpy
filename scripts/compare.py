@@ -11,38 +11,29 @@ from __future__ import annotations
 import collections
 import glob
 import json
-import subprocess  # frostpy: allow process.subprocess -- fixed argv, no shell, runs bandit
+import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from frostpy.extract import extract
-from frostpy.taint import taint
+from frostpy.project import Project
 
 PACKAGES = ["requests", "jinja2", "click", "flask", "werkzeug", "urllib3", "packaging", "attr"]
 
 
 def frostpy_counts(directory: str) -> tuple[int, int]:
-    uses = flows = 0
-    for path in Path(directory).rglob("*.py"):
-        try:
-            source = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            continue
-        try:
-            uses += len(extract(str(path), source))
-            flows += len(taint(str(path), source))
-        except (SyntaxError, RecursionError):
-            continue
-    return uses, flows
+    root = Path(directory)
+    results = Project(root, sorted(root.rglob("*.py"))).run()
+    return sum(len(r.uses) for r in results), sum(len(r.flows) for r in results)
 
 
 def bandit_results(directory: str) -> list[dict] | None:
     try:
         out = subprocess.run(  # frostpy: allow process.subprocess -- fixed argv, no shell, runs bandit
-            [sys.executable, "-m", "bandit", "-r", directory, "-f", "json"],
+            # -q, or a progress bar goes to stdout in front of the JSON.
+            [sys.executable, "-m", "bandit", "-q", "-r", directory, "-f", "json"],
             capture_output=True,
             text=True,
             check=False,

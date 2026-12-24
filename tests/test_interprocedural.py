@@ -1,7 +1,7 @@
 """One hop through a local helper.
 
 Real code extracts `run_command(cmd)`; the danger does not stop being danger
-because it moved one function away. One hop only, and the helper's behaviour
+because it moved one function away. One hop only, and the helper's behavior
 is discovered by running the ordinary analysis with a parameter marked
 tainted, so a helper can never drift from a direct call.
 """
@@ -100,7 +100,7 @@ class TestNoFalsePositives:
 
 
 class TestClassMethods:
-    """Python is class-heavy, and analysing methods in isolation misses the
+    """Python is class-heavy, and analyzing methods in isolation misses the
     commonest real shape: a service object with a private helper, or an
     attribute set in one method and used in another."""
 

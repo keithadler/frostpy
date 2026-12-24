@@ -1,0 +1,50 @@
+name: release
+
+# Pushing a tag such as v0.5.0 builds that commit and publishes it to PyPI.
+#
+# There is no token to steal: PyPI trusts this workflow, in this repository,
+# under the `pypi` environment, and nothing else. Set that up once at
+# https://pypi.org/manage/account/publishing/ (owner keithadler, repository
+# frostpy, workflow release.yml, environment pypi).
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - run: pip install build pytest
+      - run: pytest -q
+      - run: python -m build
+      - name: The tag, the package and the wheel agree on the version
+        run: |
+          pip install dist/*.whl
+          test "$(frostpy --version)" = "frostpy ${GITHUB_REF_NAME#v}"
+          test -f "dist/frostpy-${GITHUB_REF_NAME#v}-py3-none-any.whl"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+
+  # Apart from the build, so that no build dependency ever runs in a job that
+  # is allowed to publish.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

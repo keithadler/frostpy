@@ -12,6 +12,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Every action is pinned to a commit. A tag can be moved to other code, which
+# is how tj-actions/changed-files was used in March 2025. Dependabot keeps the
+# pins current.
+
 jobs:
   test:
     runs-on: ${{ matrix.os }}
@@ -19,29 +23,29 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
-        python: ["3.10", "3.11", "3.12", "3.13"]
+        python: ["3.10", "3.11", "3.12", "3.13", "3.14"]
         include:
           - os: macos-latest
-            python: "3.12"
+            python: "3.14"
           - os: windows-latest
-            python: "3.12"
+            python: "3.14"
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
       - run: pip install -e . pytest
       - run: pytest -q
-      - run: frostpy --help
+      - run: frostpy --version
 
-  # frostpy runs on its own source: it should reach for nothing.
+  # frostpy runs on its own source, under the narrow policy in frostpy.policy.
   dogfood:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: "3.14"
       - run: pip install -e .
       - run: frostpy src
 
@@ -50,11 +54,11 @@ jobs:
   corpus:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
-      - uses: actions/cache@v4
+          python-version: "3.14"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: corpus/.cache
           key: corpus-${{ hashFiles('corpus/manifest.json') }}
@@ -63,30 +67,42 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
-      - run: pip install ruff
+          python-version: "3.14"
+      - run: pip install ruff mypy
       - run: ruff check .
       - run: ruff format --check .
+      - run: mypy
 
   # docs/CAPABILITIES.md is generated; it must match the taxonomy in the code.
   docs:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: "3.14"
       - run: python scripts/gen_docs.py --check
 
   # The composite action, as a consumer would use it.
   action:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: echo "before=$(command -v python3)" >> "$GITHUB_ENV"
       - uses: ./
         with:
-          paths: src
-          fail-on-findings: "true"
+          paths: |
+            src/frostpy/cli.py
+            src
+      - name: The job's own Python is untouched
+        run: test "$(command -v python3)" = "$before"
+      - name: Findings fail the job
+        id: denied
+        continue-on-error: true
+        uses: ./
+        with:
+          paths: scripts
+      - run: test "${{ steps.denied.outcome }}" = failure

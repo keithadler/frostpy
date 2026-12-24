@@ -4,8 +4,9 @@
 
 ## Start here
 
-- [README](README.md): value proposition, two-minute setup, the policy grammar, every capability code.
+- [README](README.md): what it is for, setup, the policy grammar, exit codes, CI.
 - [COMPARISON](COMPARISON.md): frostpy and bandit over the same pinned corpus, reproducible, and fair about what bandit does better.
+- [CAPABILITIES](docs/CAPABILITIES.md): every capability code, what fires it, and the phrases that grant it.
 - [ARCHITECTURE](ARCHITECTURE.md): the pipeline, the two load-bearing distinctions, the invariants.
 - [CONTRIBUTING](CONTRIBUTING.md): the zero-false-positive rule and how the corpus enforces it.
 - [AGENTS](AGENTS.md): instructions for AI agents changing this repository.
@@ -13,13 +14,14 @@
 
 ## Commands
 
-After `pip install frostpy`:
+After `pip install git+https://github.com/keithadler/frostpy` (not on PyPI yet; do not `pip install frostpy`):
 
 - `frostpy init src`: write a starter policy from what the code does today.
-- `frostpy src`: check; exit 1 on a denial or a taint flow.
-- `frostpy src --diff origin/main`: judge only the lines this branch changed.
+- `frostpy src`: check; exit 1 on a denial or a taint flow, 2 when something could not be checked.
+- `frostpy src --diff origin/main`: judge only what this branch changed.
+- `frostpy src --baseline b.txt --update-baseline`: accept today's findings; without the second option, report only new ones.
 - `frostpy audit path`: no policy - what does this code reach for, and does untrusted input get anywhere dangerous?
-- `frostpy deps`: what does an installed tree do at install time and on import?
+- `frostpy deps`: what does an installed tree do when Python starts, at install time and on import?
 - `frostpy explain pickle`: what a capability means and how to grant it.
 
 ## Policy grammar
@@ -28,7 +30,7 @@ After `pip install frostpy`:
 policy "<name>"
 extends "<path>"
 may use <capability> [in "<glob>"] [until YYYY-MM-DD]   -- hint
-forbid <capability> [in "<glob>"]
+forbid <capability>
 ```
 
 ## The two distinctions that matter

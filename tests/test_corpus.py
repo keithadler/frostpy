@@ -7,6 +7,7 @@ to hashes, and the expected findings must stay hand-auditable.
 
 import json
 import re
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -42,31 +43,56 @@ class TestExpected:
         """Real packages must all parse; a new failure should be visible."""
         assert "PARSE ERROR" not in EXPECTED.read_text()
 
+    #: file -> source->sink. Each one was checked against the source, and
+    #: each is the documented purpose of the code: the user's own editor, pager,
+    #: startup script and settings file, and a reloader re-running its command.
+    FLOWS = {
+        ("click", "_termui_impl.py", "os.environ->subprocess.Popen"): 2,
+        ("Flask", "cli.py", "os.environ->compile"): 1,
+        ("Flask", "config.py", "os.environ->compile"): 1,
+        ("Werkzeug", "_reloader.py", "sys.argv->subprocess.call"): 1,
+    }
+
     def test_taint_flows_stay_accounted_for(self):
         """Every taint flow in mature libraries must be one somebody looked at.
 
-        There is exactly one: click reads $PAGER and hands it to Popen, which
-        is what $PAGER is for. It is safe (shlex.split into an argv list, no
-        shell=True) and the label says so by not saying "injection". A new
-        flow here is either a real find or a false positive; both are worth
-        stopping for.
+        None of them may say "injection": they all pass an argv list, with no
+        shell. A new flow here is either a real find or a false positive; both
+        are worth stopping for.
         """
-        flows = [line for line in EXPECTED.read_text().splitlines() if "TAINT" in line]
-        assert len(flows) == 1, flows
-        assert "click" in flows[0] and "os.environ->subprocess.Popen" in flows[0]
-        assert "injection" not in flows[0]
+        found = Counter()
+        for line in EXPECTED.read_text().splitlines():
+            if "TAINT" not in line:
+                continue
+            assert "injection" not in line, line[:120]
+            where, _, rest = line.partition(": ")[0].partition(" TAINT ")
+            path = where.split(":")[0]
+            found[path.partition("@")[0], path.rpartition("/")[2], rest.split()[0]] += 1
+        assert found == self.FLOWS
 
-    def test_no_mature_package_reaches_an_alarming_capability_on_import(self):
-        """Importing these libraries must not open a socket, spawn a process
-        or eval anything. The three import-time uses that do exist are
-        `__import__` of an optional dependency, which is ordinary."""
+    #: What importing these eight packages really does, confirmed by importing
+    #: them under `sys.addaudithook`. This test used to say the list was empty.
+    #: It was not: the analysis missed a socket opened one call below module
+    #: level, and an `eval` reached the same way.
+    ON_IMPORT = {
+        # _has_ipv6() binds a socket to ::1 to see whether it can.
+        ("urllib3", "network.socket"),
+        # attrs writes __init__ as source text, and uses itself to define itself.
+        ("attrs", "codegen.eval"),
+        # _winconsole.py, which is only imported on Windows.
+        ("click", "native.ctypes"),
+    }
+
+    def test_what_mature_packages_do_on_import_is_known(self):
+        """Every alarming capability reached by importing the corpus, exactly."""
         from frostpy.deps import ALARMING_AT_IMPORT
 
+        found = set()
         for line in EXPECTED.read_text().splitlines():
-            if "@import" not in line:
-                continue
             for capability in ALARMING_AT_IMPORT:
-                assert f" {capability} @import" not in line, line[:100]
+                if f" {capability} @import" in line:
+                    found.add((line.partition("@")[0], capability))
+        assert found == self.ON_IMPORT
 
     def test_import_time_is_recorded_for_every_capability_use(self):
         """A finding that lost its @import/@call marker means the analysis
